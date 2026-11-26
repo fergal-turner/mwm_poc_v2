@@ -1,0 +1,123 @@
+@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@200;300;400;500;600;700&display=swap');
+
+.oswald {
+    font-family: 'Oswald', sans-serif;
+}
+
+[data-testid="stAppViewContainer"] {
+    background-color: var(--mwm-background);
+    background-image: var(--mwm-pattern);
+    color: var(--mwm-text);
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+[data-testid="stSidebar"] {
+    background: var(--mwm-panel);
+    border-right: 1px solid var(--mwm-border);
+    box-shadow: var(--mwm-shadow);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+}
+
+[data-testid="stSidebarNavLink"] p {
+    color: var(--mwm-text);
+}
+
+[data-testid="stSidebarNavLink"]:hover,
+[data-testid="stSidebarNavLink"][aria-current="page"] {
+    background: var(--mwm-control);
+}
+
+[data-testid="stTabs"] [role="tab"] p {
+    color: var(--mwm-text);
+}
+
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] p {
+    color: var(--mwm-focus);
+}
+
+[data-testid="stVerticalBlockBorderWrapper"],
+[data-testid="stVerticalBlock"][class*="st-key-mwm_card_"],
+[data-testid="stMetric"],
+.mwm-narrative {
+    background: var(--mwm-panel);
+    border: 1px solid var(--mwm-border);
+    border-radius: 8px;
+    box-shadow: var(--mwm-shadow);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+}
+
+[data-testid="stMetric"] {
+    padding: 16px;
+}
+
+.mwm-narrative {
+    min-height: 320px;
+    padding: 20px;
+}
+
+[data-testid="stAppViewContainer"] h1,
+[data-testid="stAppViewContainer"] h2,
+[data-testid="stAppViewContainer"] h3,
+[data-testid="stSidebar"],
+[data-testid="stSidebar"] label {
+    color: var(--mwm-text);
+}
+
+[data-testid="stText"] span,
+[data-testid="stMetricLabel"] p,
+[data-testid="stMetricValue"] p {
+    color: var(--mwm-text);
+}
+
+[data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Up"]),
+[data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Up"]) p {
+    color: var(--mwm-positive);
+}
+
+[data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Down"]),
+[data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Down"]) p {
+    color: var(--mwm-negative);
+}
+
+[data-testid="stSidebar"] [data-baseweb="select"] > div,
+[data-testid="stSidebar"] [data-testid="stSelectbox"] [role="group"],
+[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
+    background: var(--mwm-control);
+    color: var(--mwm-text);
+    border: 1px solid var(--mwm-border);
+}
+
+[data-testid="stSidebar"] [data-testid="stSelectbox"] input,
+[data-testid="stSidebar"] [data-testid="stSelectbox"] button {
+    background: transparent;
+    color: var(--mwm-text);
+}
+
+[data-testid="stSidebar"] [data-baseweb="select"] svg {
+    fill: var(--mwm-text);
+}
+
+[data-testid="stSidebar"] :focus-visible {
+    outline: 2px solid var(--mwm-focus);
+    outline-offset: 2px;
+}
+
+[data-testid="stTable"] tbody td [data-testid="stMarkdownContainer"],
+[data-testid="stTable"] tbody td p {
+    color: inherit;
+}
+
+[data-testid="stTable"] th,
+[data-testid="stTable"] td {
+    background: var(--mwm-table-background);
+    color: var(--mwm-text);
+}
+
+[data-testid="stTable"] th p {
+    color: var(--mwm-text);
+}

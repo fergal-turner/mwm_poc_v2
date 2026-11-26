@@ -1,0 +1,14 @@
+:root {
+    --mwm-background: var(--mwm-biscuit);
+    --mwm-text: var(--mwm-charcoal);
+    --mwm-panel: rgba(250, 249, 245, 0.878);
+    /* --mwm-panel: rgba(0, 0, 0, 0); */
+    --mwm-control: #faf9f5;
+    --mwm-table-background: #faf9f5;
+    --mwm-border: rgba(34, 34, 33, 0.55);
+    --mwm-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+    --mwm-focus: #7e5aa6;
+    --mwm-positive: #2f8a63;
+    --mwm-negative: #a61b14;
+    --mwm-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24'%3E%3Cpath d='M12 9v6M9 12h6' stroke='%23222221' stroke-opacity='.18' stroke-width='.5'/%3E%3C/svg%3E");
+}

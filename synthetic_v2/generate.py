@@ -275,7 +275,12 @@ def write_schema():
 
     def table(name, key):
         first = "_uuid text primary key" if key == "uuid" else "id bigint generated always as identity primary key"
-        tail = ",\n  constraint combined_school_level_key unique (country, school_id, date_time)" if key == "school" else ""
+        keys = {
+            "child": "country, school_id, child_id, date_time",
+            "teacher": "country, school_id, teacher_id, date_time",
+            "school": "country, school_id, date_time",
+        }
+        tail = f",\n  constraint {name}_key unique ({keys[key]})" if key != "uuid" else ""
         return f"create table public.{name} (\n  " + ",\n  ".join([first] + body) + tail + "\n);\n"
 
     sql = [
@@ -283,13 +288,17 @@ def write_schema():
         "-- Run in the Supabase SQL editor.",
         "-- Config tables are created/synced with: python -m src.update_config <table> <csv>",
         "",
-        "drop table if exists combined_child_level, combined_teacher_level, combined_school_level;",
+        "drop table if exists summary_child_level, summary_teacher_level, summary_school_level,",
+        "  combined_child_level, combined_teacher_level, combined_school_level;",
         "truncate table indicator_values, cio_table, narratives, import_log;",
         "",
-        table("combined_child_level", "uuid"),
-        table("combined_teacher_level", "uuid"),
+        table("summary_child_level", "uuid"),
+        table("summary_teacher_level", "uuid"),
+        table("summary_school_level", "uuid"),
+        table("combined_child_level", "child"),
+        table("combined_teacher_level", "teacher"),
         table("combined_school_level", "school"),
-        "notify pgrst, 'reload schema';",
+        (ROOT.parent / "config" / "combined_rollup.sql").read_text(encoding="utf-8"),
     ]
     (ROOT / "schema.sql").write_text("\n".join(sql), encoding="utf-8")
 

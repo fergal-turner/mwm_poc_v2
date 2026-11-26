@@ -1,5 +1,7 @@
 """Brand colours, ordinal palettes, and matplotlib theme for MwM reporting."""
 
+from pathlib import Path
+
 import matplotlib as mpl
 
 
@@ -8,28 +10,95 @@ import matplotlib as mpl
 # ========================================================================
 
 class Colors:
-    red           = '#da291c'
-    medium_red    = '#ed7b73'
-    light_red     = '#f9d3d0'
-    purple        = '#ae90c3'
+    dark_red = '#a61b14'
+    red = '#da291c'
+    medium_red = '#ed7b73'
+    light_red = '#f9d3d0'
+
+    dark_purple = '#7e5aa6'
+    purple = '#ae90c3'
     medium_purple = '#cebcdb'
-    light_purple  = '#efe9f3'
-    yellow        = '#fecf28'
+    light_purple = '#efe9f3'
+
+    dark_yellow = '#c9a300'
+    yellow = '#F2A900'
     medium_yellow = '#ffeca9'
-    light_yellow  = '#fff5d4'
-    blue          = '#00B2A9'
-    medium_blue   = '#66CCC6'
-    light_blue    = '#CCEEEC'
-    green         = '#45b283'
-    medium_green  = '#8dd3b5'
-    light_green   = '#d9f0e6'
-    grey_1000     = '#1F1F1F'
-    grey_900      = '#2B2B2B'
-    grey_700      = '#666666'
-    grey_500      = '#9E9E9E'
-    grey_300      = '#D9D9D9'
-    grey_200      = '#EEEEEE'
-    grey_100      = '#F5F5F5'
+    light_yellow = '#fff5d4'
+
+    dark_blue = '#007f79'
+    blue = '#009CA6'
+    medium_blue = '#66CCC6'
+    light_blue = '#CCEEEC'
+
+    dark_green = '#2f8a63'
+    green = '#45B383'
+    medium_green = '#8dd3b5'
+    light_green = '#d9f0e6'
+
+    # Single official brand colours, no light/medium/dark variants
+    orange = '#FC4C02'
+    biscuit = '#E3E0D7'
+    pink = '#F6B0BD'
+
+    grey_1000 = '#222221'
+    grey_900 = '#2B2B2B'
+    grey_700 = '#666666'
+    grey_500 = '#999999'
+    grey_300 = '#D9D9D9'
+    grey_200 = '#EEEEEE'
+    grey_100 = '#F5F5F5'
+
+
+# ========================================================================
+# STREAMLIT THEMES
+# ========================================================================
+
+UI_THEMES = {
+    "Light": {
+        "chart_background": "rgba(250, 249, 245, 0.878)", "chart_text": '#222221',
+        "chart_grid": "#D9D9D9", "table_negative": "#A50026", "table_positive": "#006837",
+    },
+    "Dark": {
+        "chart_background": "#1A2744", "chart_text": "#F0F4F8",
+        "chart_grid": "#3D4F66", "table_negative": Colors.medium_red,
+        "table_positive": Colors.medium_green,
+    },
+}
+
+
+def select_ui_theme():
+    """Render the session-wide appearance selector and return its selection."""
+    import streamlit as st
+
+    if "mwm_appearance" not in st.session_state:
+        st.session_state["mwm_appearance"] = st.session_state.get("mwm_ui_theme", "Light")
+
+    def save_appearance():
+        st.session_state["mwm_ui_theme"] = st.session_state["mwm_appearance"]
+
+    return st.sidebar.radio(
+        "Appearance", options=list(UI_THEMES), horizontal=True,
+        key="mwm_appearance", on_change=save_appearance,
+    )
+
+
+def apply_ui_theme(name):
+    """Apply the shared and selected Streamlit styles and return chart colours."""
+    import streamlit as st
+
+    chart_colors = UI_THEMES[name]
+    styles_dir = Path(__file__).resolve().parent / "styles"
+    styles = "\n".join(
+        (styles_dir / filename).read_text(encoding="utf-8")
+        for filename in ("shared.css", f"{name.lower()}.css")
+    )
+    st.markdown(
+        f"<style>{styles}</style>"
+        f"<style>:root {{ --mwm-biscuit: {Colors.biscuit}; "
+        f"--mwm-charcoal: {Colors.grey_1000}; }}</style>",
+        unsafe_allow_html=True,
+    )
+    return chart_colors
 
 
 # ========================================================================

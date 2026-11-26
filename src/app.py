@@ -34,14 +34,16 @@ def logout():
     st.rerun()
 
 # Check authentication
-if "user" not in st.session_state:
-    login_screen()
-    st.stop()
+# if "user" not in st.session_state:
+#     login_screen()
+#     st.stop()
 
+home = st.Page("pages/00_homepage.py", title="Homepage", default=True)
 alldrivers = st.Page("pages/01_alldrivers.py", title="Data for all Drivers")
 cios = st.Page("pages/02_cios.py", title="CIO Combinations")
+outcomes = st.Page("pages/03_outcomes.py", title="Outcomes")
 
-pg = st.navigation([alldrivers, cios])
+pg = st.navigation([home, alldrivers, cios, outcomes])
 
 st.set_page_config(page_title="Measuring What Matters Data Hub")
 

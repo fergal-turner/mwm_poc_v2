@@ -6,6 +6,42 @@ This codebase implements a complete data pipeline for collecting, processing, an
 
 The architecture follows a **modular pipeline design** where data flows through distinct transformation stages, each handled by a separate module.
 
+### Dashboard appearance
+
+The CIO combinations and all-drivers pages have a Light/Dark selector in the
+sidebar. The choice is shared between pages for the current Streamlit session.
+Shared rules are in `src/styles/shared.css`, with colour overrides in
+`src/styles/light.css` and `src/styles/dark.css`. To use them on another page,
+call `select_ui_theme()` and then `apply_ui_theme(name)` from `src/theme.py`;
+the latter returns the colours for Plotly charts.
+For a bordered Streamlit container to use the shared card treatment, give it
+a unique key beginning with `mwm_card_`.
+The CIO table colours numeric text relative to the average row: red below,
+neutral at, and green above, with intensity scaled within each column.
+
+Dashboard queries and data preparation live in `src/dashboard_data.py`;
+figure functions live in `src/dashboard_charts.py`; reusable Streamlit
+presentation elements live in `src/dashboard_elements.py`. The lower-level
+Supabase client and cached loader remain in `src/db.py`.
+
+### Homepage and outcomes
+
+The homepage counts observed schools and school-scoped teacher/child IDs across
+summary observations. An indicator observation is one non-empty native-level
+indicator value; the recent count uses the previous UTC calendar month. The
+latest reporting month is shown separately. Outcome snapshots and charts use
+monthly means from each indicator's native combined table. Changes compare
+first and latest overall means, not matched individuals; missing months remain
+gaps. Disaggregation cards use the outcome's latest available month.
+
+Outcome tabs come from `driver_indicators` rows with `role = 'outcome'` and
+active indicator metadata. To show sub-indicators in future, add a
+`parent_indicator_id` column to `driver_indicators` and link active indicators
+with `role = 'sub_indicator'` to their parent outcome ID. Raw input columns are
+not treated as sub-indicators. The school report card remains disabled until
+that page is built. Expand **Performance timings** on either page for
+server-side query, calculation and chart-submission timings.
+
 ---
 
 ## System Architecture
@@ -19,7 +55,7 @@ INPUT
   ↓
 [aggregate.py] → Compute indicators/dimensions from config, create summary metadata
   ↓
-[combine.py] → Merge into persistent combined files, deduplicate on UUID
+[combine.py] → Deduplicate observations and rebuild monthly combined tables
   ↓
 [app.py / dashdash.py] → Load combined data and display interactive dashboards
 ```
@@ -128,53 +164,50 @@ dataset = build_dataset(
 
 ### 3. **combine.py** - Persistent Combined Datasets
 
-**Purpose**: Merge processed datasets into persistent, deduplicated combined files for each level/country.
+**Purpose**: Persist deduplicated observations and build monthly, dashboard-ready tables in Supabase.
 
-**Key Classes & Functions**:
+- `summary_child_level`, `summary_teacher_level` and `summary_school_level` contain
+  observations upserted by `_uuid`.
+- `combined_child_level` has one row per country, school, child and month;
+  matching teacher and school data are repeated on each child row.
+- `combined_teacher_level` has one row per country, school, teacher and month,
+  including child aggregates and matching school data.
+- `combined_school_level` has one row per country, school and month, including
+  child and teacher aggregates. School rollups are computed directly from the
+  summaries, so repeated higher-level values are not counted multiple times.
 
-- **`CombinedDataSet`** - Represents combined data for one level + country
-  - `.df_short` - Deduplicated combined rows (indicators + dimensions + UUID)
-  - `.df_summary` - Union of available/missing indicators and dimensions
-  - `.metadata` - Level, country, row count, source form IDs, output path
+Joins use `teacher_id` within country, school and month. Missing higher-level
+matches leave null values; rows without any native-level indicator are omitted.
+Configured indicator and dimension `agg_method` values govern aggregation.
+The reporting month is `year_month` (when configured and available, in `YYYY-MM`
+format), otherwise `date_time`. Rows with indicators need a valid country,
+school, month and, at child/teacher level, the appropriate entity ID. A child
+cannot have multiple teacher IDs in one school-month.
 
-- **`add_to_combined(dataset, output_dir)`** - Main function to merge a dataset
-  - Reads existing combined CSV (if any) for this level/country
-  - Merges with new data and deduplicates on UUID
-  - Merges summaries (union of available, intersection of missing)
-  - Tracks source form IDs
-  - Returns: Updated `CombinedDataSet`
-
-- **`school_combined(dataset, output_dir)`** - Aggregate to school level
-  - Loads child and teacher combined data
-  - Groups by school + month using configured aggregation methods
-  - Merges child/teacher aggregates with school-level data
-  - Returns: School-level `CombinedDataSet`
-
-- **Helper Functions**:
-  - `_load_summary()` / `_save_summary()` - Persistence helpers
-  - `_merge_summaries()` - Union available, intersect missing indicators
-  - `load_combined()` - Read combined CSV + summary JSON from disk
-
-**Output Structure**:
-```
-output/<country>/tables/
-  ├── combined_child_level.csv
-  ├── combined_child_summary.json
-  ├── combined_teacher_level.csv
-  ├── combined_teacher_summary.json
-  ├── combined_school_level.csv
-  └── combined_school_summary.json
-```
-
-**Example Usage**:
 ```python
-from src.combine import add_to_combined
-from pathlib import Path
+from src.combine import combine, rebuild_combined
 
-combined = add_to_combined(dataset, output_dir=Path("data/output"))
-print(combined.df_short.shape)  # (rows, cols)
-print(combined.df_summary["available_indicators"])
+combine(dataset, rollup=False)  # Repeat for forms in a batch
+frames = rebuild_combined(dataset.metadata["country"])  # Rebuild all three once
+# Alternatively, combine(dataset) persists and rebuilds immediately.
 ```
+
+For an existing database, run `config/summary_combined_migration.sql`, then
+`config/combined_rollup.sql` in the Supabase SQL editor. Back up first and load
+the current dimensions and indicators configuration before running the one-time
+migration. It preserves existing child/teacher observations and the old school
+rollup, but school forms must be re-imported to create school observations;
+rebuild after re-importing. Conflicting column types or duplicate monthly keys
+abort the migration without applying it. New tables have row-level security
+enabled: configure appropriate policies and grants for the application role
+before using them. The rollup function runs with the caller's permissions.
+It checks for conflicting column types before constructing the common schema.
+The new school summary and child/teacher combined tables have row-level security
+enabled without policies: configure appropriate Supabase policies for your
+pipeline and dashboards before using them (a service role bypasses RLS).
+The rebuild replaces all three country tables atomically. The synthetic reset
+script `synthetic_v2/schema.sql` creates the new tables and function directly;
+it is destructive and must only be used for a disposable database.
 
 ---
 
@@ -407,8 +440,7 @@ Tracks all imported datasets:
 ```python
 from src.ingest import build_dataset
 from src.aggregate import aggregates
-from src.combine import add_to_combined
-from pathlib import Path
+from src.combine import combine
 
 # 1. Import from Kobo
 dataset = build_dataset(
@@ -422,10 +454,8 @@ dataset = build_dataset(
 dataset = aggregates(dataset)
 
 # 3. Merge into combined dataset for level/country
-combined = add_to_combined(dataset, output_dir=Path("data/output"))
-
-print(f"Combined dataset: {combined.metadata['row_count']} rows")
-print(f"Available indicators: {combined.df_summary['available_indicators']}")
+combined = combine(dataset)
+print(f"Child-month rows: {len(combined['child'])}")
 
 # 4. Open dashboard
 # streamlit run src/app.py
@@ -436,8 +466,7 @@ print(f"Available indicators: {combined.df_summary['available_indicators']}")
 ```python
 from src.ingest import build_dataset
 from src.aggregate import aggregates
-from src.combine import add_to_combined
-from pathlib import Path
+from src.combine import combine
 
 dataset = build_dataset(
     file_path="data/input/my_survey.csv",
@@ -450,7 +479,7 @@ dataset = build_dataset(
 )
 
 dataset = aggregates(dataset)
-combined = add_to_combined(dataset, output_dir=Path("data/output"))
+combined = combine(dataset)
 ```
 
 ---
@@ -469,11 +498,11 @@ combined = add_to_combined(dataset, output_dir=Path("data/output"))
 
 ### Check Data Quality
 ```python
-from src.combine import load_combined
+from src.combine import fetch_all
+from src.db import get_client
 
-combined = load_combined(Path("data/output"), country="Kenya", level="child")
-print(combined.df_summary)  # See available/missing indicators/dimensions
-print(combined.df_short.isna().sum())  # Missing data per column
+rows = fetch_all(get_client(), "summary_child_level", country="Kenya")
+print(f"Child observations: {len(rows)}")
 ```
 
 ### Detect & Resolve Duplicates
@@ -498,7 +527,7 @@ MwM Proof of Concept V2/
 │   ├── dashdash.py               # Plotly Dash dashboard
 │   ├── ingest.py                 # Data import & preparation
 │   ├── aggregate.py              # Indicator/dimension calculation
-│   ├── combine.py                # Merge into persistent files
+│   ├── combine.py                # Persist observations and rebuild monthly tables
 │   ├── output.py                 # Raw data export
 │   ├── report.py                 # Visualization helpers
 │   ├── theme.py                  # Branding & colors
@@ -512,7 +541,7 @@ MwM Proof of Concept V2/
 │   ├── input/                    # Raw input files
 │   │   ├── aser_sample.csv
 │   │   └── school_sample.csv
-│   ├── output/                   # Processed output
+│   ├── output/                   # Legacy local output
 │   │   └── <country>/tables/
 │   │       ├── combined_child_level.csv
 │   │       ├── combined_teacher_level.csv

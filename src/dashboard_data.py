@@ -1,0 +1,268 @@
+"""Data queries and transformations shared by dashboard pages."""
+
+import pandas as pd
+import streamlit as st
+
+from db import load_data
+
+
+LEVELS = ("child", "teacher", "school")
+DISAGGREGATIONS = (
+    ("sex", "Sex"),
+    ("age_group", "Age group"),
+    ("disability", "Disability"),
+    ("displacement_status", "Displacement status"),
+)
+
+
+def load_config():
+    indicators = load_data("indicators", columns="id,level,label,description,active")
+    links = load_data("driver_indicators")
+    if indicators.empty:
+        indicators = pd.DataFrame(columns=["id", "level", "label", "description", "active"])
+    if links.empty:
+        links = pd.DataFrame(columns=["indicator_id", "role"])
+    return indicators, links
+
+
+def load_summaries(country, indicators):
+    results = {}
+    for level in LEVELS:
+        ids = indicators.loc[(indicators["active"] == True) & (indicators["level"] == level), "id"].tolist()
+        columns = list(dict.fromkeys(["school_id", "teacher_id", "child_id", "date_time", "year_month"] + ids))
+        results[level] = load_data(
+            f"summary_{level}_level", country, columns=",".join(columns), order="_uuid",
+        )
+    return results
+
+
+def load_combined_level(country, level, indicators):
+    ids = indicators.loc[(indicators["active"] == True) & (indicators["level"] == level), "id"].tolist()
+    columns = list(dict.fromkeys(
+        ["school_id", "date_time"] + [name for name, _ in DISAGGREGATIONS] + ids
+    ))
+    return load_data(f"combined_{level}_level", country, columns=",".join(columns), order="id")
+
+
+def load_all_drivers_data(country):
+    indicators = load_data(
+        "indicator_values", country, columns="school_id,driver,variable_level,value",
+    )
+    links = load_data("driver_indicators", columns="driver_id,role,indicator_id,benchmark")
+    drivers = load_data("drivers", columns="driver_id,label,description")
+    return indicators, links, drivers
+
+
+def load_cio_data(country):
+    indicators = load_data(
+        "indicator_values", country,
+        columns="school_id,driver,variable,variable_level,value,value_binary",
+    )
+    cio = load_data(
+        "cio_table", country,
+        columns="driver,context,implementation_quantity,implementation_quality,outcome,schools",
+    )
+    narratives = load_data("narratives", country, columns="driver,table_name,narrative")
+    return indicators, cio, narratives
+
+
+@st.cache_data(ttl=3600)
+def load_driver_info():
+    rows = load_data("drivers", columns="driver_id,label,description").to_dict("records")
+    return {row["driver_id"]: row for row in rows}
+
+
+def prepare_driver_plot_data(indicator_table, driver_indicators, drivers):
+    plot_df = (
+        indicator_table.groupby(["driver", "variable_level", "school_id"])["value"]
+        .first().unstack("variable_level").reset_index()
+    )
+    bench = (driver_indicators.drop_duplicates(["driver_id", "role"])
+             .set_index(["driver_id", "role"])[["benchmark", "indicator_id"]])
+    driver_meta = drivers.drop_duplicates("driver_id").set_index("driver_id")
+    return plot_df, bench, driver_meta
+
+
+def outcome_config(links, indicators):
+    """Return one row per configured outcome, with its native level and label."""
+    required_links = {"role", "indicator_id"}
+    required_indicators = {"id", "level", "label", "description", "active"}
+    if not required_links.issubset(links.columns) or not required_indicators.issubset(indicators.columns):
+        raise ValueError("Outcome configuration is missing required columns.")
+    outcomes = links.loc[links["role"] == "outcome", ["indicator_id"]].drop_duplicates()
+    metadata = indicators.loc[indicators["active"] == True, ["id", "level", "label", "description"]]
+    outcomes = outcomes.merge(metadata, left_on="indicator_id", right_on="id", how="left", validate="one_to_one")
+    if outcomes["level"].isna().any() or not outcomes["level"].isin(LEVELS).all():
+        raise ValueError("An outcome has missing, inactive, or unsupported indicator metadata.")
+    outcomes["label"] = outcomes["label"].fillna("").astype(str).str.strip()
+    outcomes["label"] = outcomes["label"].where(outcomes["label"].ne(""), outcomes["indicator_id"])
+    outcomes["description"] = outcomes["description"].fillna("")
+    return outcomes.reset_index(drop=True)
+
+
+def configured_sub_indicators(links, outcome_id):
+    """Find explicitly linked sub-indicators; never infer them from raw columns."""
+    sub = links.loc[links["role"] == "sub_indicator"]
+    if sub.empty:
+        return []
+    if ("parent_indicator_id" not in sub.columns or sub["parent_indicator_id"].isna().any()
+            or sub["parent_indicator_id"].astype(str).str.strip().eq("").any()):
+        raise ValueError("Sub-indicators require parent_indicator_id in driver_indicators.")
+    return sub.loc[sub["parent_indicator_id"] == outcome_id, "indicator_id"].drop_duplicates().tolist()
+
+
+def reporting_month(frame):
+    """Return reporting months, using observation dates where month is absent."""
+    dates = frame.get("date_time", pd.Series(None, index=frame.index, dtype="object"))
+    months = frame.get("year_month", pd.Series(None, index=frame.index, dtype="object"))
+    present = months.notna() & months.astype(str).str.strip().ne("")
+    dates = months.where(present, dates)
+    return pd.to_datetime(dates, errors="coerce", format="mixed", utc=True).dt.strftime("%Y-%m")
+
+
+def _entity_keys(frames, entity):
+    pieces = []
+    for frame in frames:
+        if {"school_id", entity}.issubset(frame.columns):
+            part = frame[["school_id", entity]].dropna().astype(str).apply(lambda col: col.str.strip())
+            pieces.append(part.loc[part["school_id"].ne("") & part[entity].ne("")])
+    return len(pd.concat(pieces, ignore_index=True).drop_duplicates()) if pieces else 0
+
+
+def reach_metrics(summaries, indicators, now):
+    """Count observed entities and native-level, non-null indicator observations."""
+    schools = set()
+    total_points = 0
+    last_month_points = 0
+    latest = None
+    previous_month = (pd.Timestamp(now).to_period("M") - 1).strftime("%Y-%m")
+    for level in LEVELS:
+        frame = summaries[level]
+        if frame.empty:
+            continue
+        schools.update(frame["school_id"].dropna().astype(str).str.strip().loc[lambda s: s.ne("")])
+        ids = indicators.loc[(indicators["active"] == True) & (indicators["level"] == level), "id"].tolist()
+        missing = set(ids).difference(frame.columns)
+        if missing:
+            raise ValueError(f"{level} summary is missing indicator columns: {sorted(missing)}")
+        values = frame[ids].notna()
+        for column in frame[ids].select_dtypes(include=["object", "string"]):
+            values[column] &= frame[column].astype("string").str.strip().ne("").fillna(False)
+        points_per_row = values.sum(axis=1)
+        months = reporting_month(frame)
+        total_points += int(points_per_row.sum())
+        last_month_points += int(points_per_row.loc[months == previous_month].sum())
+        available = months.loc[points_per_row.gt(0)].dropna()
+        if not available.empty:
+            latest = max(latest, available.max()) if latest else available.max()
+    return {
+        "schools": len(schools),
+        "teachers": _entity_keys([summaries["child"], summaries["teacher"]], "teacher_id"),
+        "children": _entity_keys([summaries["child"]], "child_id"),
+        "data_points": total_points,
+        "last_month_points": last_month_points,
+        "previous_month": previous_month,
+        "latest_month": latest,
+    }
+
+
+def outcome_series(frame, indicator):
+    """Monthly means at the indicator's native combined-table grain."""
+    if frame.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    if indicator not in frame or "date_time" not in frame:
+        raise ValueError(f"Combined data is missing {indicator} or date_time.")
+    data = frame[["date_time", indicator]].copy()
+    data["month"] = pd.to_datetime(data["date_time"], format="%Y-%m", errors="coerce")
+    data["value"] = pd.to_numeric(data[indicator], errors="coerce")
+    if (data[indicator].notna() & data["value"].isna()).any():
+        raise ValueError(f"Outcome {indicator} contains non-numeric values.")
+    if (data[indicator].notna() & data["month"].isna()).any():
+        raise ValueError(f"Outcome {indicator} contains invalid reporting months.")
+    data = data.dropna(subset=["month", "value"])
+    if data.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    series = data.groupby("month")["value"].agg(["mean", "count"]).rename(columns={"mean": "value"})
+    series = series.reindex(pd.date_range(series.index.min(), series.index.max(), freq="MS"))
+    return series.rename_axis("month").reset_index()
+
+
+def disaggregation_observations(frame, indicator, dimension, month):
+    if dimension not in frame:
+        return pd.DataFrame(columns=["group", "value"])
+    data = frame.loc[frame["date_time"] == month, [dimension, indicator]].copy()
+    data["value"] = pd.to_numeric(data[indicator], errors="coerce")
+    data["group"] = data[dimension].astype("string").str.strip()
+    data = data.dropna(subset=["group", "value"])
+    data = data.loc[data["group"].ne("")]
+    return data[["group", "value"]]
+
+
+def disaggregation(frame, indicator, dimension, month):
+    data = disaggregation_observations(frame, indicator, dimension, month)
+    return (data.groupby("group", as_index=False)["value"]
+            .agg(value="mean", count="size").sort_values("group"))
+
+
+@st.cache_data
+def get_driver_data(driver, plot_df, bench, driver_meta):
+    driver_df = plot_df[plot_df['driver'] == driver]
+    quality_benchmark, quality_label = bench.loc[(driver, "implementation_quality")]
+    quantity_benchmark, quantity_label = bench.loc[(driver, "implementation_quantity")]
+    quality_label = quality_label.replace("_", " ").title()
+    quantity_label = quantity_label.replace("_", " ").title()
+    driver_name = driver_meta.at[driver, 'label']
+    driver_description = driver_meta.at[driver, 'description']
+    return driver_df, quality_benchmark, quantity_benchmark, quality_label, quantity_label, driver_name, driver_description
+
+
+@st.cache_data
+def wide_table(table, level, binary = False):
+    if binary == False:
+        wide = table.pivot(index=level, columns="variable", values = "value")
+    else:
+       wide = table.pivot(index=level, columns = "variable", values="value_binary")
+
+    level_dict = dict(zip(table["variable"], table["variable_level"]))
+
+    suffix_dict = {
+        "outcome": " \n(Outcome)",
+        "context": " \n(Context)",
+        "implementation_quality": " \n(Quality)",
+        "implementation_quantity": " \n(Quantity)"
+    }
+
+    rename_dict = {
+        col: f"{col}\n{suffix_dict[level_dict[col]]}"
+        for col in wide.columns
+        if col in level_dict
+    }
+
+    wide = wide.rename(columns=rename_dict)
+
+    order = {
+    " \n(Context)": 0,
+    " \n(Quality)": 1,
+    " \n(Quantity)": 2,
+    " \n(Outcome)": 3
+    }
+
+    sorted_cols = sorted(
+        wide.columns,
+        key=lambda c: next(
+            (v for k, v in order.items() if c.endswith(k)),
+            999  # columns without a suffix go last
+        )
+    )
+
+    wide = wide[sorted_cols]
+
+    wide.columns = wide.columns.str.replace("_", " ").str.title()
+    wide = wide.round(2)
+
+    return wide
+
+
+def average_first(df):
+    schools = sorted(i for i in df.index if i != "average")
+    return df.loc[[i for i in ["average"] if i in df.index] + schools]
