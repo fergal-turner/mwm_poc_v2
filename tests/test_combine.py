@@ -2,11 +2,15 @@ import unittest
 from types import SimpleNamespace
 
 import pandas as pd
+from postgrest.exceptions import APIError
 
-from src.combine import build_combined_frames, combine
+from src.combine import build_combined_frames, combine, fetch_all
 from src.aggregate import calculate_dims
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from src.ingest import add_to_log
+from src.update_config import build_create_sql, table_exists
+from src.utils import ensure_table
 
 DIMENSIONS = pd.DataFrame([
     {"id": "round", "agg_method": "first"},
@@ -176,16 +180,62 @@ class FakeClient:
             "indicators": INDICATORS.to_dict("records"),
         }
         self.calls = []
+        self.schema_calls = []
 
-    def table(self, name):
-        return FakeQuery(self, name)
+    def schema(self, name):
+        self.schema_calls.append(name)
+        client = self
 
-    def rpc(self, name, params):
-        self.calls.append((name, params))
-        return SimpleNamespace(execute=lambda: SimpleNamespace(data=None))
+        class Schema:
+            def table(self, table_name):
+                expected = "config" if table_name in ("dimensions", "indicators") else "data"
+                if name != expected:
+                    raise AssertionError(f"{table_name} queried in {name}, expected {expected}")
+                return FakeQuery(client, table_name)
+
+            def rpc(self, rpc_name, params):
+                if name != "data":
+                    raise AssertionError(f"{rpc_name} queried in {name}, expected data")
+                client.calls.append((rpc_name, params))
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data=None))
+
+        return Schema()
 
 
 class CombinePipelineTests(unittest.TestCase):
+    def test_fetch_all_requires_an_explicit_schema(self):
+        with self.assertRaises(TypeError):
+            fetch_all(MagicMock(), "indicators")
+
+    def test_ensure_table_uses_explicit_schema_and_surfaces_permission_errors(self):
+        client = MagicMock()
+        schema = client.schema.return_value
+        query = schema.table.return_value.select.return_value.limit.return_value.execute
+        query.side_effect = APIError({"code": "PGRST205", "message": "missing", "details": None, "hint": None})
+        ensure_table(client, "indicators", "create table ...", schema="config")
+        client.schema.assert_called_with("config")
+        schema.rpc.assert_called_once_with("execute_sql", {"sql": "create table ..."})
+        query.side_effect = APIError({"code": "42501", "message": "denied", "details": None, "hint": None})
+        with self.assertRaises(APIError):
+            ensure_table(client, "indicators", "create table ...", schema="config")
+        self.assertEqual(schema.rpc.call_count, 1)
+
+    def test_import_log_read_surfaces_schema_errors(self):
+        client = MagicMock()
+        client.schema.return_value.table.return_value.select.return_value.execute.side_effect = RuntimeError("unavailable")
+        with patch("src.ingest.create_client", return_value=client):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                add_to_log(pd.DataFrame())
+        client.schema.assert_called_once_with("config")
+
+    def test_config_sync_targets_config_schema(self):
+        client = MagicMock()
+        self.assertTrue(table_exists(client, "indicators"))
+        client.schema.assert_called_once_with("config")
+        self.assertIn('create table config."indicators"', build_create_sql(
+            "indicators", pd.DataFrame(columns=["id", "active"])
+        ))
+
     def test_aggregation_retains_configured_reporting_month(self):
         config = [
             {"id": "date_time", "type": "ordinal", "columns": "_submission_time"},
@@ -198,7 +248,9 @@ class CombinePipelineTests(unittest.TestCase):
                 )
             )
         )
-        with patch("src.aggregate.create_client", return_value=SimpleNamespace(table=lambda name: query)):
+        with patch("src.aggregate.create_client", return_value=SimpleNamespace(
+            schema=lambda schema: SimpleNamespace(table=lambda name: query) if schema == "config" else None
+        )):
             result, available, _ = calculate_dims(
                 pd.DataFrame({"reporting_month": ["2025-02"]}),
                 {"first_submission": "2025-01-01"},
@@ -222,6 +274,8 @@ class CombinePipelineTests(unittest.TestCase):
             frames = combine(school)
         self.assertEqual(len(client.tables["summary_child_level"]), 1)
         self.assertEqual(len(client.calls), 1)
+        self.assertIn("config", client.schema_calls)
+        self.assertIn("data", client.schema_calls)
         self.assertEqual(client.calls[0][0], "replace_combined_country")
         self.assertEqual(client.calls[0][1]["p_country"], "example")
         self.assertEqual(frames["child"].iloc[0]["child_score"], 4)

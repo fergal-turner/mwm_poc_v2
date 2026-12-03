@@ -107,6 +107,62 @@
     outline-offset: 2px;
 }
 
+[data-testid="stSelectbox"] [role="group"]:has(> input[role="combobox"]),
+[data-testid="stMultiSelect"] [role="group"]:has(> [data-testid="stMultiSelectTagsContainer"]),
+[data-testid="stTextAreaRootElement"] {
+    background: var(--mwm-control);
+    color: var(--mwm-text);
+    border: 1px solid var(--mwm-border);
+}
+
+[data-testid="stSelectbox"] input,
+[data-testid="stSelectbox"] button,
+[data-testid="stMultiSelect"] input,
+[data-testid="stMultiSelect"] button,
+[data-testid="stTextArea"] textarea {
+    background: transparent;
+    color: var(--mwm-text);
+}
+
+[data-testid="stSelectbox"] [data-testid="stWidgetLabel"] p,
+[data-testid="stMultiSelect"] [data-testid="stWidgetLabel"] p,
+[data-testid="stTextArea"] [data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] [data-testid="stTooltipIcon"] button {
+    color: var(--mwm-text);
+}
+
+[data-testid="stMultiSelect"] [data-tag] {
+    background: var(--mwm-control-accent);
+    color: var(--mwm-text);
+}
+
+[data-testid="stSelectboxVirtualDropdown"],
+[data-testid="stMultiSelectDropdown"] {
+    background: var(--mwm-control);
+    color: var(--mwm-text);
+    border: 1px solid var(--mwm-border);
+}
+
+[data-testid="stSelectboxVirtualDropdown"] [role="option"],
+[data-testid="stMultiSelectDropdown"] [role="option"] {
+    background: transparent;
+    color: var(--mwm-text);
+}
+
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused],
+[data-testid="stMultiSelectDropdown"] [role="option"]:hover,
+[data-testid="stMultiSelectDropdown"] [role="option"][data-focused] {
+    background: var(--mwm-control-accent);
+}
+
+[data-testid="stSelectbox"] [role="group"]:focus-within,
+[data-testid="stMultiSelect"] [role="group"]:has(> [data-testid="stMultiSelectTagsContainer"]):focus-within,
+[data-testid="stTextAreaRootElement"]:focus-within {
+    outline: 2px solid var(--mwm-focus);
+    outline-offset: 2px;
+}
+
 [data-testid="stTable"] tbody td [data-testid="stMarkdownContainer"],
 [data-testid="stTable"] tbody td p {
     color: inherit;

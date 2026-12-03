@@ -2,11 +2,12 @@
 -- Run in the Supabase SQL editor.
 -- Config tables are created/synced with: python -m src.update_config <table> <csv>
 
-drop table if exists summary_child_level, summary_teacher_level, summary_school_level,
-  combined_child_level, combined_teacher_level, combined_school_level;
-truncate table indicator_values, cio_table, narratives, import_log;
+drop table if exists data.summary_child_level, data.summary_teacher_level, data.summary_school_level,
+  data.combined_child_level, data.combined_teacher_level, data.combined_school_level;
+truncate table analytics.reach, analytics.observation_counts, analytics.outcome_monthly,
+  analytics.outcome_groups, analytics.indicator_values, analytics.cio_table, analytics.narratives, config.import_log;
 
-create table public.summary_child_level (
+create table data.summary_child_level (
   _uuid text primary key,
   country text,
   school_id text,
@@ -41,7 +42,7 @@ create table public.summary_child_level (
   "distance_to_school_km" double precision
 );
 
-create table public.summary_teacher_level (
+create table data.summary_teacher_level (
   _uuid text primary key,
   country text,
   school_id text,
@@ -76,7 +77,7 @@ create table public.summary_teacher_level (
   "distance_to_school_km" double precision
 );
 
-create table public.summary_school_level (
+create table data.summary_school_level (
   _uuid text primary key,
   country text,
   school_id text,
@@ -111,7 +112,7 @@ create table public.summary_school_level (
   "distance_to_school_km" double precision
 );
 
-create table public.combined_child_level (
+create table data.combined_child_level (
   id bigint generated always as identity primary key,
   country text,
   school_id text,
@@ -147,7 +148,7 @@ create table public.combined_child_level (
   constraint combined_child_level_key unique (country, school_id, child_id, date_time)
 );
 
-create table public.combined_teacher_level (
+create table data.combined_teacher_level (
   id bigint generated always as identity primary key,
   country text,
   school_id text,
@@ -183,7 +184,7 @@ create table public.combined_teacher_level (
   constraint combined_teacher_level_key unique (country, school_id, teacher_id, date_time)
 );
 
-create table public.combined_school_level (
+create table data.combined_school_level (
   id bigint generated always as identity primary key,
   country text,
   school_id text,
@@ -219,9 +220,18 @@ create table public.combined_school_level (
   constraint combined_school_level_key unique (country, school_id, date_time)
 );
 
+grant usage on schema data to service_role;
+grant select, insert, update, delete on
+  data.summary_child_level, data.summary_teacher_level, data.summary_school_level,
+  data.combined_child_level, data.combined_teacher_level, data.combined_school_level
+  to service_role;
+grant usage, select on sequence
+  data.combined_child_level_id_seq, data.combined_teacher_level_id_seq, data.combined_school_level_id_seq
+  to service_role;
+
 -- Install after the six summary/combined tables exist.
 -- Replacing all three tables in one transaction avoids partially refreshed dashboards.
-create or replace function public.replace_combined_country(
+create or replace function data.replace_combined_country(
   p_country text, p_child jsonb, p_teacher jsonb, p_school jsonb
 ) returns void
 language plpgsql
@@ -257,7 +267,7 @@ begin
       cross join lateral jsonb_object_keys(row_value) key_name
       where not exists (
         select 1 from pg_attribute a
-        where a.attrelid = format('public.%I', item.table_name)::regclass
+        where a.attrelid = format('data.%I', item.table_name)::regclass
           and a.attnum > 0 and not a.attisdropped and a.attname = key_name
           and a.attname <> 'id' and a.attgenerated = '' and a.attidentity = ''
       )
@@ -268,14 +278,14 @@ begin
     select string_agg(quote_ident(a.attname), ', ' order by a.attnum)
     into columns_sql
     from pg_attribute a
-    where a.attrelid = format('public.%I', item.table_name)::regclass
+    where a.attrelid = format('data.%I', item.table_name)::regclass
       and a.attnum > 0 and not a.attisdropped
       and a.attname <> 'id' and a.attgenerated = '' and a.attidentity = '';
 
-    execute format('delete from public.%I where lower(btrim(country)) = $1', item.table_name)
+    execute format('delete from data.%I where lower(btrim(country)) = $1', item.table_name)
       using p_country;
     execute format(
-      'insert into public.%1$I (%2$s) select %2$s from jsonb_populate_recordset(null::public.%1$I, $1)',
+      'insert into data.%1$I (%2$s) select %2$s from jsonb_populate_recordset(null::data.%1$I, $1)',
       item.table_name, columns_sql
     ) using item.rows_json;
   end loop;

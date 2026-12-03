@@ -1,21 +1,38 @@
 import sys
+import subprocess
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from dashboard_data import (
-    average_first, configured_sub_indicators, disaggregation, disaggregation_observations,
-    get_driver_data, load_driver_info, outcome_config, outcome_series, reach_metrics, wide_table,
+    analytics_disaggregation, analytics_reach, analytics_series, average_first,
+    configured_sub_indicators, disaggregation, disaggregation_observations,
+    get_driver_data, load_driver_info, load_outcome_data,
+    outcome_config, outcome_series, reach_metrics, wide_table,
 )
-from dashboard_charts import disaggregation_violins, plot_cio_quadrants, plotly_dotplot
+from dashboard_charts import disaggregation_lollipops, disaggregation_violins, plot_cio_quadrants, plotly_dotplot
+from db import load_data
 from theme import Colors, UI_THEMES
+from src.build_analytics_tables import (
+    build_dashboard_tables, build_cio_table, build_cio_results, build_long_binary_from_frames, rebuild_dashboard_tables,
+    _indicator_metadata,
+)
 
 
 class DashboardDataTests(unittest.TestCase):
+    def test_dashboard_imports_with_only_src_on_path(self):
+        src_path = Path(__file__).resolve().parents[1] / "src"
+        script = f"import sys; sys.path.insert(0, {str(src_path)!r}); import dashboard_data"
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script],
+            cwd=src_path, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reach_counts_native_observations_and_previous_month(self):
         indicators = pd.DataFrame([
             {"id": "score", "level": "child", "active": True},
@@ -44,6 +61,153 @@ class DashboardDataTests(unittest.TestCase):
         self.assertEqual(result["last_month_points"], 3)
         self.assertEqual(result["latest_month"], "2026-02")
 
+    def test_dashboard_frames_match_live_calculations(self):
+        indicators = pd.DataFrame([
+            {"id": "score", "level": "child", "active": True},
+            {"id": "part", "level": "child", "active": True},
+        ])
+        links = pd.DataFrame([
+            {"indicator_id": "score", "role": "outcome"},
+            {"indicator_id": "part", "role": "sub_indicator"},
+        ])
+        summaries = {
+            "child": pd.DataFrame([
+                {"school_id": "S1", "child_id": "C1", "teacher_id": "T1",
+                 "year_month": "2025-01", "score": 1, "part": ""},
+                {"school_id": "S1", "child_id": "C2", "teacher_id": "T1",
+                 "year_month": None, "date_time": None, "score": 2, "part": 0},
+            ]),
+            "teacher": pd.DataFrame(), "school": pd.DataFrame(),
+        }
+        frame = pd.DataFrame([
+            {"date_time": "2025-01", "score": 1, "part": 3, "sex": " female "},
+            {"date_time": "2025-03", "score": 5, "part": 5, "sex": "female"},
+            {"date_time": "2025-03", "score": 6, "part": None, "sex": "female"},
+            {"date_time": "2025-03", "score": None, "part": 7, "sex": "male"},
+        ])
+        combined = {"child": frame, "teacher": pd.DataFrame(), "school": pd.DataFrame()}
+        tables = build_dashboard_tables("syria", summaries, combined, indicators, links)
+        reach = analytics_reach(tables["reach"], tables["observation_counts"], pd.Timestamp("2025-02-01"))
+        self.assertEqual((reach["schools"], reach["teachers"], reach["children"], reach["data_points"]), (1, 1, 2, 3))
+        self.assertEqual((reach["last_month_points"], reach["latest_month"]), (1, "2025-01"))
+        pd.testing.assert_frame_equal(
+            analytics_series(tables["outcome_monthly"], "score"),
+            outcome_series(frame, "score"), check_dtype=False,
+        )
+        self.assertEqual(set(tables["outcome_monthly"]["indicator_id"]), {"score", "part"})
+        for month in ("2025-03", None):
+            expected = disaggregation(frame, "score", "sex", month).reset_index(drop=True)
+            actual = analytics_disaggregation(tables["outcome_groups"].query("indicator_id == 'score'"), "sex", month)
+            pd.testing.assert_frame_equal(actual, expected, check_dtype=False)
+
+    def test_cio_table_keeps_school_counts_and_contexts(self):
+        records = []
+        for school, quality, quantity, context, outcome in [
+            ("S1", "High", "Low", "High", 4), ("S2", "High", "Low", "Low", 2),
+            ("average", 1, 1, 1, 3),
+        ]:
+            for variable, role, value, binary in [
+                ("q", "implementation_quality", 1, quality),
+                ("n", "implementation_quantity", 1, quantity),
+                ("ctx", "context", 1, context),
+                ("score", "outcome", outcome, outcome),
+            ]:
+                records.append({"country": "syria", "school_id": school, "driver": "d1",
+                                "variable": variable, "variable_level": role, "value": value,
+                                "value_binary": binary})
+        table = build_cio_table(pd.DataFrame(records)).set_index("context")
+        self.assertEqual((table.loc["None", "schools"], table.loc["None", "outcome"]), (2, 3))
+        self.assertEqual(table.loc["ctx_high", "schools"], 1)
+
+    def test_cio_frames_calculate_values_and_binary_thresholds(self):
+        indicators = pd.DataFrame([
+            {"id": "q", "driver_level": "implementation_quality", "report_agg": "mean"},
+            {"id": "n", "driver_level": "implementation_quantity", "report_agg": "sum"},
+            {"id": "score", "driver_level": "outcome", "report_agg": "change_from_baseline"},
+        ])
+        source = pd.DataFrame([
+            {"country": "syria", "school_id": "S1", "round": "baseline", "date_time": "2025-01", "q": 2, "n": 1, "score": 2},
+            {"country": "syria", "school_id": "S1", "round": "endline", "date_time": "2025-02", "q": 4, "n": 2, "score": 5},
+            {"country": "syria", "school_id": "S2", "round": "baseline", "date_time": "2025-01", "q": 1, "n": 1, "score": 4},
+        ])
+        long = build_long_binary_from_frames("syria", "school", "d1", indicators, source)
+        values = long.set_index(["school_id", "variable"])
+        self.assertEqual(values.loc[("S1", "score"), "value"], 3)
+        self.assertEqual(values.loc[("S2", "score"), "value"], 4)
+        self.assertEqual(values.loc[("S1", "q"), "value_binary"], "High")
+        self.assertEqual(values.loc[("S2", "q"), "value_binary"], "Low")
+        self.assertEqual(build_cio_table(long).query("context == 'None'")["schools"].sum(), 2)
+
+    def test_cio_metadata_excludes_sub_indicators(self):
+        links = [
+            {"id": "1", "driver_id": "d1", "indicator_id": "score", "role": "outcome", "report_agg": "mean"},
+            {"id": "2", "driver_id": "d1", "indicator_id": "part", "role": "sub_indicator", "report_agg": None},
+        ]
+        with patch("src.build_analytics_tables._table_exists_with_rows", return_value=True), \
+             patch("src.build_analytics_tables.fetch_all", return_value=links):
+            result = _indicator_metadata("d1", Mock())
+        self.assertEqual(result["id"].tolist(), ["score"])
+
+    def test_analytics_loader_uses_schema_and_stable_order(self):
+        query = MagicMock()
+        query.execute.return_value = Mock(data=[])
+        client = Mock()
+        client.schema.return_value.table.return_value.select.return_value = query
+        query.ilike.return_value = query
+        query.order.return_value = query
+        query.range.return_value = query
+        load_data.clear()
+        with patch("db.get_client", return_value=client):
+            load_data("outcome_groups", "syria")
+        client.schema.assert_called_once_with("analytics")
+        self.assertEqual([call.args[0] for call in query.order.call_args_list],
+                         ["country", "indicator_id", "month", "dimension", "group_name"])
+        load_data.clear()
+
+    def test_rebuild_uses_single_country_replacement(self):
+        indicators = [{"id": "score", "level": "child", "active": True}]
+        links = [{"indicator_id": "score", "role": "outcome"}]
+        def fetch(client, table, **kwargs):
+            expected_schema = "config" if table in ("indicators", "driver_indicators") else "data"
+            self.assertEqual(kwargs.get("schema"), expected_schema)
+            if table == "indicators":
+                return indicators
+            if table == "driver_indicators":
+                return links
+            if table == "summary_child_level":
+                return [{"school_id": "S1", "child_id": "C1", "year_month": "2025-01", "score": 1}]
+            if table == "combined_child_level":
+                return [{"date_time": "2025-01", "score": 1}]
+            return []
+        client = Mock()
+        with patch("src.build_analytics_tables.fetch_all", side_effect=fetch):
+            frames = rebuild_dashboard_tables(" Syria ", client)
+        client.schema.assert_called_once_with("analytics")
+        name, payload = client.schema.return_value.rpc.call_args.args
+        self.assertEqual(name, "replace_dashboard_analytics")
+        self.assertEqual(payload["p_country"], "syria")
+        self.assertEqual(payload["p_reach"][0]["children"], 1)
+        self.assertEqual(payload["p_outcome_monthly"][0]["value"], 1)
+        self.assertEqual(len(frames["outcome_groups"]), 0)
+        client.schema.return_value.rpc.return_value.execute.assert_called_once()
+
+    def test_cio_rebuild_uses_analytics_rpc(self):
+        long_table = pd.DataFrame([{"country": "syria", "driver": "d1"}])
+        cio_table = pd.DataFrame([{"country": "syria", "driver": "d1", "context": "None"}])
+        client = MagicMock()
+        client.schema.return_value.table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+            {"country": "syria", "driver": "d1", "table_name": "none",
+             "narrative": "Existing narrative", "generated_at": None}
+        ]
+        with patch("src.build_analytics_tables.build_long_binary", return_value=long_table), \
+             patch("src.build_analytics_tables.build_cio_table", return_value=cio_table):
+            build_cio_results("syria", "school", "d1", client)
+        client.schema.assert_any_call("analytics")
+        rpc = client.schema.return_value.rpc
+        self.assertEqual(rpc.call_args.args[0], "replace_analytics_cio")
+        rpc.return_value.execute.assert_called_once()
+        client.rpc.assert_not_called()
+
     def test_trend_preserves_gaps_and_disaggregation_uses_latest_period(self):
         frame = pd.DataFrame([
             {"date_time": "2025-01", "score": 2, "sex": "female"},
@@ -64,6 +228,76 @@ class DashboardDataTests(unittest.TestCase):
                     {"date_time": "invalid", "score": 1}):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 outcome_series(pd.DataFrame([row]), "score")
+
+    def test_outcome_data_selects_only_needed_columns(self):
+        with patch("dashboard_data.load_data", return_value=pd.DataFrame()) as loader:
+            load_outcome_data("syria", "child", "score")
+            self.assertEqual(loader.call_args.kwargs["columns"],
+                             "date_time,score,sex,age_group,disability,displacement_status")
+            self.assertEqual(loader.call_args.kwargs["not_null"], ("score",))
+            load_outcome_data("syria", "child", "part", include_disaggregations=False)
+            self.assertEqual(loader.call_args.kwargs["columns"], "date_time,part")
+            self.assertEqual(loader.call_args.kwargs["not_null"], ("part",))
+
+    def test_filtered_loader_paginates_and_caches(self):
+        query = MagicMock()
+        query.ilike.return_value = query
+        query.not_.is_.return_value = query
+        query.order.return_value = query
+        query.range.return_value = query
+        query.execute.side_effect = [Mock(data=[{"score": 1}, {"score": 2}]), Mock(data=[])]
+        client = Mock()
+        client.schema.return_value.table.return_value.select.return_value = query
+        load_data.clear()
+        with patch("db.get_client", return_value=client):
+            kwargs = {
+                "columns": "score", "page_size": 2, "order": "id",
+                "not_null": ("score",),
+            }
+            rows = load_data("combined_child_level", "syria", **kwargs)
+            cached = load_data("combined_child_level", "syria", **kwargs)
+        self.assertEqual(rows["score"].tolist(), [1, 2])
+        self.assertEqual(cached["score"].tolist(), [1, 2])
+        self.assertEqual(query.execute.call_count, 2)
+        self.assertEqual(client.schema.call_count, 2)
+        client.schema.assert_called_with("data")
+        query.not_.is_.assert_called_with("score", "null")
+        query.range.assert_any_call(0, 1)
+        query.range.assert_any_call(2, 3)
+        load_data.clear()
+
+    def test_configuration_loader_uses_config_schema(self):
+        query = MagicMock()
+        query.range.return_value = query
+        query.execute.return_value = Mock(data=[])
+        client = Mock()
+        client.schema.return_value.table.return_value.select.return_value = query
+        load_data.clear()
+        with patch("db.get_client", return_value=client):
+            load_data("indicators")
+        client.schema.assert_called_once_with("config")
+        load_data.clear()
+
+    def test_unknown_dashboard_table_does_not_fall_back_to_public(self):
+        load_data.clear()
+        with patch("db.get_client") as client:
+            with self.assertRaisesRegex(ValueError, "No dashboard schema"):
+                load_data("unknown_table")
+            client.assert_not_called()
+        load_data.clear()
+
+    def test_disaggregation_all_months_includes_all_valid_observations(self):
+        frame = pd.DataFrame([
+            {"date_time": "2025-01", "score": 2, "sex": " female "},
+            {"date_time": "2025-03", "score": 6, "sex": "female"},
+            {"date_time": "2025-03", "score": 6, "sex": "female"},
+            {"date_time": "2025-03", "score": 6, "sex": "female"},
+            {"date_time": "2025-03", "score": None, "sex": "male"},
+        ])
+        self.assertEqual(len(disaggregation_observations(frame, "score", "sex", None)), 4)
+        self.assertEqual(len(disaggregation_observations(frame, "score", "sex", "2025-03")), 3)
+        self.assertEqual(disaggregation(frame, "score", "sex", None).iloc[0]["value"], 5)
+        self.assertEqual(disaggregation(frame, "score", "sex", "2025-03").iloc[0]["value"], 6)
 
     def test_sub_indicators_require_explicit_parent_link(self):
         indicators = pd.DataFrame([
@@ -183,9 +417,18 @@ class DashboardNavigationTests(unittest.TestCase):
                                     "year_month": "2025-03", "score": 4, "attendance": 0.8, "part": 3}]),
             "teacher": pd.DataFrame(), "school": pd.DataFrame(),
         }
+        analytics = build_dashboard_tables(
+            "syria", summaries, {"child": frame, "teacher": pd.DataFrame(), "school": pd.DataFrame()},
+            indicators, links,
+        )
+        load_data.clear()
         with patch("dashboard_data.load_config", return_value=(indicators, links)), \
-             patch("dashboard_data.load_summaries", return_value=summaries), \
-             patch("dashboard_data.load_combined_level", return_value=frame):
+             patch("dashboard_data.load_dashboard_analytics", return_value=(
+                 analytics["reach"], analytics["observation_counts"], analytics["outcome_monthly"])), \
+             patch("dashboard_data.load_outcome_groups", side_effect=lambda country, indicator:
+                   analytics["outcome_groups"].loc[analytics["outcome_groups"]["indicator_id"] == indicator]), \
+             patch("dashboard_data.load_outcome_data", return_value=frame) as detail_loader, \
+             patch("dashboard_charts.disaggregation_lollipops", wraps=disaggregation_lollipops) as lollipops:
             app = AppTest.from_file(
                 str(Path(__file__).resolve().parents[1] / "src" / "app.py"), default_timeout=30
             ).run()
@@ -196,11 +439,31 @@ class DashboardNavigationTests(unittest.TestCase):
             self.assertEqual([tab.label for tab in app.tabs], ["Score", "Attendance"])
             self.assertEqual(app.metric[0].value, "4.00")
             self.assertIn("**Part**", [item.value for item in app.markdown])
+            self.assertEqual(detail_loader.call_count, 0)
+            self.assertEqual(lollipops.call_args_list[0].args[0].iloc[0]["value"], 4)
+            app.toggle[0].set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(detail_loader.call_count, 0)
+            self.assertEqual(lollipops.call_args_list[4].args[0].iloc[0]["value"], 3)
+            app.toggle[1].set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(detail_loader.call_count, 1)
+            app.toggle[0].set_value(False).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(detail_loader.call_count, 2)
             app.session_state["outcome_tab"] = "Attendance"
             app.run()
             self.assertFalse(app.exception)
             self.assertEqual(app.metric[0].value, "0.80")
             self.assertNotIn("**Part**", [item.value for item in app.markdown])
+            self.assertEqual(detail_loader.call_count, 3)
+            with patch("school_report.school_options", return_value=["S1"]), \
+                 patch("school_report.report_drivers", return_value=[("d1", "Driver")]), \
+                 patch("school_report.report_months", return_value=["2025-03"]):
+                app.switch_page("pages/04_school_report.py").run()
+                self.assertFalse(app.exception)
+                self.assertEqual(app.title[0].value, "School snapshot")
+        load_data.clear()
 
 
 if __name__ == "__main__":

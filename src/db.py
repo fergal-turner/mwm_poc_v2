@@ -13,6 +13,26 @@ COUNTRY_TABLES = {
     "indicator_values", "driver_values", "school_values", "cio_table", "narratives",
     "summary_child_level", "summary_teacher_level", "summary_school_level",
     "combined_child_level", "combined_teacher_level", "combined_school_level",
+    "reach", "observation_counts", "outcome_monthly", "outcome_groups",
+}
+ANALYTICS_TABLES = {
+    "indicator_values", "cio_table", "narratives", "reach", "observation_counts",
+    "outcome_monthly", "outcome_groups",
+}
+CONFIG_TABLES = {"indicators", "dimensions", "drivers", "driver_indicators", "import_log"}
+DATA_TABLES = {
+    f"{kind}_{level}_level"
+    for kind in ("summary", "combined")
+    for level in ("child", "teacher", "school")
+}
+ANALYTICS_ORDER = {
+    "reach": ("country",),
+    "observation_counts": ("country", "month"),
+    "outcome_monthly": ("country", "indicator_id", "month"),
+    "outcome_groups": ("country", "indicator_id", "month", "dimension", "group_name"),
+    "indicator_values": ("country", "driver", "school_id", "variable"),
+    "cio_table": ("country", "driver", "context", "implementation_quality", "implementation_quantity"),
+    "narratives": ("country", "driver", "table_name"),
 }
 
 
@@ -28,17 +48,30 @@ def get_client():
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def load_data(table, country=None, columns="*", page_size=1000, order=None):
+def load_data(table, country=None, columns="*", page_size=1000, order=None, not_null=(), equals=()):
     """Fetch a table (optionally filtered by country) selecting only `columns`."""
+    if table in ANALYTICS_TABLES:
+        schema = "analytics"
+    elif table in CONFIG_TABLES:
+        schema = "config"
+    elif table in DATA_TABLES:
+        schema = "data"
+    else:
+        raise ValueError(f"No dashboard schema configured for table {table!r}.")
     client = get_client()
     rows, start = [], 0
 
     while True:
-        query = client.table(table).select(columns)
+        query = client.schema(schema).table(table).select(columns)
         if country is not None and table in COUNTRY_TABLES:
             query = query.ilike("country", country)
-        if order:
-            query = query.order(order)
+        for column, value in equals:
+            query = query.eq(column, value)
+        for column in not_null:
+            query = query.not_.is_(column, "null")
+        order_columns = list(dict.fromkeys(([order] if order else []) + list(ANALYTICS_ORDER.get(table, ()))))
+        for column in order_columns:
+            query = query.order(column)
 
         page = query.range(start, start + page_size - 1).execute().data
         rows.extend(page)

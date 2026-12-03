@@ -194,21 +194,11 @@ def add_to_log(df, source='kobo', metadata_overrides=None, interactive=True):
         os.getenv("SUPABASE_KEY")
         )
 
-    # Fall back to an empty log so a failed read doesn't raise NameError later
-    log_df = pd.DataFrame(columns=["form_id"])
-
-    try:
-        log_df = pd.DataFrame(
-                supabase.table("import_log")
-                .select("*")
-                .execute()
-                .data
-                )
-        if "form_id" not in log_df.columns:
-            log_df = pd.DataFrame(columns=["form_id"])
-
-    except Exception as e:
-        print(f"Error loading import log from Supabase - ensure table exists in database: {e}. Continuing with an empty log.")
+    log_df = pd.DataFrame(
+        supabase.schema("config").table("import_log").select("*").execute().data
+    )
+    if "form_id" not in log_df.columns:
+        log_df = pd.DataFrame(columns=["form_id"])
 
     def parse_kobo_metadata(df):
         df = df.copy()
@@ -397,7 +387,7 @@ def update_log(dataset):
         )
 
     log_df = pd.DataFrame(
-        supabase.table("import_log")
+        supabase.schema("config").table("import_log")
         .select("*")
         .execute()
         .data
@@ -413,9 +403,9 @@ def update_log(dataset):
 
     # Update the existing row for this form_id, otherwise insert a new one
     if not log_df.empty and metadata["form_id"] in log_df["form_id"].values:
-        supabase.table("import_log").update(metadata).eq("form_id", metadata["form_id"]).execute()
+        supabase.schema("config").table("import_log").update(metadata).eq("form_id", metadata["form_id"]).execute()
     else:
-        supabase.table("import_log").insert(metadata).execute()
+        supabase.schema("config").table("import_log").insert(metadata).execute()
     
 
 # ========================================================================

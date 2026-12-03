@@ -18,6 +18,8 @@ For a bordered Streamlit container to use the shared card treatment, give it
 a unique key beginning with `mwm_card_`.
 The CIO table colours numeric text relative to the average row: red below,
 neutral at, and green above, with intensity scaled within each column.
+Select boxes, multi-selects and text areas use the selected appearance's
+control, text, border and focus colours, including their dropdown menus.
 
 Dashboard queries and data preparation live in `src/dashboard_data.py`;
 figure functions live in `src/dashboard_charts.py`; reusable Streamlit
@@ -32,15 +34,121 @@ indicator value; the recent count uses the previous UTC calendar month. The
 latest reporting month is shown separately. Outcome snapshots and charts use
 monthly means from each indicator's native combined table. Changes compare
 first and latest overall means, not matched individuals; missing months remain
-gaps. Disaggregation cards use the outcome's latest available month.
+gaps. Disaggregation cards default to the outcome's latest available month.
 
 Outcome tabs come from `driver_indicators` rows with `role = 'outcome'` and
 active indicator metadata. To show sub-indicators in future, add a
 `parent_indicator_id` column to `driver_indicators` and link active indicators
 with `role = 'sub_indicator'` to their parent outcome ID. Raw input columns are
-not treated as sub-indicators. The school report card remains disabled until
-that page is built. Expand **Performance timings** on either page for
+not treated as sub-indicators. Expand **Performance timings** on either page for
 server-side query, calculation and chart-submission timings.
+
+Disaggregations default to the latest month with an outcome value;
+**Show all months** pools all available monthly observations, weighted by
+record count. Trends and headline metrics continue to cover the full history.
+The page reads precomputed monthly and group means from `analytics`. Only when
+**Show distributions** is enabled does it fetch the selected outcome's non-null
+observations and dimensions from the native combined table.
+
+### School reports
+
+Open **School Summary**, choose a country, school, reporting month and drivers,
+and build the preview. The month defaults to the latest recorded month for the
+school. Each driver has outcome, quality and quantity rows,
+showing the selected month's mean, change from the most recent earlier
+month with data (with its date), and configured reference. Edit each generated
+summary and optionally add a coach's note before preparing the self-contained
+mobile HTML and A4 PDF downloads. Changing selections or notes invalidates
+outdated downloads.
+
+All rows use the actual native combined records in Supabase, filtered to the
+chosen school and country. Small groups are included, both in the selected
+month and when finding the previous observation. References configured for non-mean reporting
+calculations are shown as a different basis, without an automatic comparison
+to monthly means. Above/below descriptions do not presume whether higher is
+better. Monthly means can involve different people; changes do not establish
+causation. Downloads contain monthly means rather than raw records, but a mean
+based on a small group can disclose individual values.
+
+**Synthetic data only:** the app's login is disabled, school-level
+authorization is not enforced, and the shared Supabase client may bypass RLS.
+Do not deploy these reports with real school data until authentication, per-school
+authorization, database permissions and appropriate disclosure controls have
+been designed and verified.
+
+### Analytics tables and migration
+
+Review and run `config/analytics_migration.sql` in the Supabase SQL editor; it
+creates `analytics`, copies the existing public CIO tables without deleting
+them, and installs transactional replacement functions. The new homepage and
+outcome tables start empty and must be rebuilt. Expose `analytics` in Supabase's
+API settings and configure schema usage, table privileges, and RLS policies for
+the dashboard reader and pipeline writer. After the function migration below,
+the writer needs EXECUTE on
+`analytics.replace_dashboard_analytics(text,jsonb,jsonb,jsonb,jsonb)` and
+`analytics.replace_analytics_cio(text,text,jsonb,jsonb,jsonb)`; both run with
+the caller's permissions. Do not expose writer credentials to the browser.
+The `data` combined tables remain necessary for on-demand distributions.
+
+After rebuilding the combined tables, run:
+
+```python
+from src.build_analytics_tables import rebuild_dashboard_tables, build_cio_results, list_drivers
+from src.db import new_client
+
+client = new_client()
+frames = rebuild_dashboard_tables("syria", client=client)
+for driver in list_drivers(client):
+    build_cio_results("syria", "school", driver, client=client)
+```
+
+`build_dashboard_tables` returns ordinary DataFrames from input DataFrames
+without requiring a database. `build_long_binary_from_frames` and
+`build_cio_table` likewise calculate CIO frames from input DataFrames. Reach counts use summary observations, including
+undated observations in the total; monthly counts exclude undated observations.
+Monthly outcome and group means use native combined rows, including configured
+sub-indicators. All-month group means are weighted by their observation counts.
+Rebuild after data or configuration changes. Each replacement is atomic for its
+country (or country/driver for CIO); refresh Streamlit's cache after a rebuild
+or wait for its 15-minute TTL. Existing narratives are reused unless
+`regenerate_narratives=True`.
+Generating narratives requires `OPENAI_API_KEY` and sends CIO aggregates to
+the configured OpenAI service.
+
+### Configuration and data schemas
+
+For an existing database with the six public summary/combined tables and the
+four configuration tables plus `import_log`, back up first and run
+`config/schema_migration_preflight.sql` separately. Review its output and any
+external clients or dynamic SQL that it cannot discover. Update any additional
+functions or clients that reference the old names before switching.
+
+During a maintenance window, review and run `config/schema_migration.sql`.
+It moves the existing tables rather than copying them, preserving rows,
+constraints, indexes, table privileges, RLS settings, and attached policies.
+It updates `public.replace_combined_country` for the `data` tables, grants the
+pipeline's `service_role` access, and creates an empty `private` schema without
+application-role access. Existing external functions containing old table names
+are not automatically rewritten. The migration fails if `private` already
+exists or a destination table conflicts.
+
+After both migrations, review and run `config/move_pipeline_functions.sql`.
+It moves the existing analytics replacement functions into `analytics` and
+the combined-table replacement function into `data`, retaining ownership and
+execute grants. The pipeline calls `analytics.replace_dashboard_analytics`,
+`analytics.replace_analytics_cio`, and `data.replace_combined_country`; deploy
+the updated code only after these functions have moved. The migration leaves
+the old public CIO tables untouched. Review any external consumers and existing
+function grants separately before removing legacy tables or broadening access.
+
+Add `config` and `data` to Supabase's exposed schemas alongside the existing
+schemas, and deploy these code changes at the same time. Do **not** expose
+`private`. Existing table grants remain attached, but roles other than
+`service_role` need carefully scoped schema usage and appropriate table
+privileges and RLS policies before accessing the moved tables. A service role
+bypasses RLS; keep its key server-side. The future school lookup needs its own
+least-privilege access design and policies before it contains data; database
+owners and privileged administrators can still access the private schema.
 
 ---
 
@@ -57,7 +165,9 @@ INPUT
   ↓
 [combine.py] → Deduplicate observations and rebuild monthly combined tables
   ↓
-[app.py / dashdash.py] → Load combined data and display interactive dashboards
+[build_analytics_tables.py] → Build dashboard and CIO analytics
+  ↓
+[app.py] → Load analytics and display interactive dashboards
 ```
 
 ---
@@ -192,20 +302,9 @@ frames = rebuild_combined(dataset.metadata["country"])  # Rebuild all three once
 # Alternatively, combine(dataset) persists and rebuilds immediately.
 ```
 
-For an existing database, run `config/summary_combined_migration.sql`, then
-`config/combined_rollup.sql` in the Supabase SQL editor. Back up first and load
-the current dimensions and indicators configuration before running the one-time
-migration. It preserves existing child/teacher observations and the old school
-rollup, but school forms must be re-imported to create school observations;
-rebuild after re-importing. Conflicting column types or duplicate monthly keys
-abort the migration without applying it. New tables have row-level security
-enabled: configure appropriate policies and grants for the application role
-before using them. The rollup function runs with the caller's permissions.
-It checks for conflicting column types before constructing the common schema.
-The new school summary and child/teacher combined tables have row-level security
-enabled without policies: configure appropriate Supabase policies for your
-pipeline and dashboards before using them (a service role bypasses RLS).
-The rebuild replaces all three country tables atomically. The synthetic reset
+The schema migration above assumes these six tables already exist. The rollup
+function runs with the caller's permissions and replaces all three country
+tables atomically. The synthetic reset
 script `synthetic_v2/schema.sql` creates the new tables and function directly;
 it is destructive and must only be used for a disposable database.
 
@@ -501,7 +600,7 @@ combined = combine(dataset)
 from src.combine import fetch_all
 from src.db import get_client
 
-rows = fetch_all(get_client(), "summary_child_level", country="Kenya")
+rows = fetch_all(get_client(), "summary_child_level", country="Kenya", schema="data")
 print(f"Child observations: {len(rows)}")
 ```
 

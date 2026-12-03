@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard_data import (
-    load_combined_level, load_config, load_summaries, outcome_config, outcome_series, reach_metrics,
+    analytics_reach, analytics_series, load_config, load_dashboard_analytics, outcome_config,
 )
 from dashboard_elements import apply_ui_theme, select_ui_theme
 
@@ -24,11 +24,11 @@ outcomes = outcome_config(links, indicators)
 config_time = time.perf_counter() - start
 
 start = time.perf_counter()
-summaries = load_summaries(country, indicators)
+reach_table, counts, monthly_outcomes = load_dashboard_analytics(country)
 summary_load_time = time.perf_counter() - start
 
 start = time.perf_counter()
-reach = reach_metrics(summaries, indicators, pd.Timestamp.now(tz="UTC").tz_localize(None))
+reach = analytics_reach(reach_table, counts, pd.Timestamp.now(tz="UTC").tz_localize(None))
 reach_time = time.perf_counter() - start
 
 st.subheader("Reach")
@@ -47,10 +47,6 @@ latest.metric("Latest reporting month", reach["latest_month"] or "No data")
 st.caption("An indicator observation is one non-empty, native-level indicator value.")
 
 start = time.perf_counter()
-combined = {
-    level: load_combined_level(country, level, indicators)
-    for level in outcomes["level"].unique()
-}
 outcome_load_time = time.perf_counter() - start
 start = time.perf_counter()
 st.subheader("Outcomes at a glance")
@@ -60,7 +56,7 @@ else:
     for offset in range(0, len(outcomes), 4):
         columns = st.columns(4)
         for column, outcome in zip(columns, outcomes.iloc[offset:offset + 4].itertuples()):
-            series = outcome_series(combined[outcome.level], outcome.indicator_id).dropna(subset=["value"])
+            series = analytics_series(monthly_outcomes, outcome.indicator_id).dropna(subset=["value"])
             with column:
                 if series.empty:
                     st.metric(outcome.label, "No data")
@@ -79,11 +75,11 @@ navigation = [
     ("Data for all Drivers", "Compare implementation across schools.", "pages/01_alldrivers.py"),
     ("CIO Combinations", "Explore context, implementation and outcomes.", "pages/02_cios.py"),
     ("Outcomes", "See trends and disaggregations.", "pages/03_outcomes.py"),
-    ("School Summary", "Downloadable school reports are coming soon.", None),
+    ("School Summary", "Create a downloadable school report.", "pages/04_school_report.py"),
 ]
 for offset in range(0, len(navigation), 2):
     for column, (title, description, page) in zip(st.columns(2), navigation[offset:offset + 2]):
-        with column, st.container(border=True):
+        with column, st.container(border=True, key=f"mwm_card_{title}"):
             st.markdown(f"**{title}**")
             st.caption(description)
             if page:
@@ -93,7 +89,7 @@ for offset in range(0, len(navigation), 2):
 
 with st.expander("Performance timings"):
     st.caption("Server-side timings; chart/browser rendering is not included. Cached queries may be faster.")
-    st.write(f"Configuration: {config_time:.3f}s · Summary loading: {summary_load_time:.3f}s · "
+    st.write(f"Configuration: {config_time:.3f}s · Analytics loading: {summary_load_time:.3f}s · "
              f"Reach calculations: {reach_time:.3f}s")
     st.write(f"Outcome loading: {outcome_load_time:.3f}s · Snapshots: {snapshot_time:.3f}s · "
              f"Page total: {time.perf_counter() - page_start:.3f}s")

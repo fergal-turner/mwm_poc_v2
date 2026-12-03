@@ -1,36 +1,163 @@
 ﻿import json
 import os
-import textwrap
-
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from matplotlib.colors import LinearSegmentedColormap
-from openai import OpenAI
+from postgrest.exceptions import APIError
 from supabase import create_client
 
-from src.combine import fetch_all
-from src.theme import Colors
-
-# Build CMO visualisations. To build:
-# 1. Master schools table for all CMO elements per driver
-# 2. Table of typologies (i.e., quality high, quantity low etc.)
-# 3. Narratives per CMO combination using Open AI API
+if __package__:
+    from .combine import fetch_all
+else:
+    from combine import fetch_all
 
 load_dotenv()
 
-supabase_client = create_client(
-    os.getenv("SUPABASE_URL"),
-    os.getenv("SUPABASE_KEY"),
-)
-
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
 NORMAL_AGGS = ["mean", "sum", "max", "min", "first", "last"]
+LEVELS = ("child", "teacher", "school")
+DISAGGREGATIONS = ("sex", "age_group", "disability", "displacement_status")
+
+
+def reporting_month(frame):
+    dates = frame.get("date_time", pd.Series(None, index=frame.index, dtype="object"))
+    months = frame.get("year_month", pd.Series(None, index=frame.index, dtype="object"))
+    present = months.notna() & months.astype(str).str.strip().ne("")
+    return pd.to_datetime(months.where(present, dates), errors="coerce",
+                          format="mixed", utc=True).dt.strftime("%Y-%m")
+
+
+def _entity_keys(frames, entity):
+    pieces = []
+    for frame in frames:
+        if {"school_id", entity}.issubset(frame.columns):
+            part = frame[["school_id", entity]].dropna().astype(str).apply(lambda col: col.str.strip())
+            pieces.append(part.loc[part["school_id"].ne("") & part[entity].ne("")])
+    return len(pd.concat(pieces, ignore_index=True).drop_duplicates()) if pieces else 0
+
+
+def _observation_counts(frame, ids, level):
+    missing = set(ids).difference(frame.columns)
+    if missing:
+        raise ValueError(f"{level} summary is missing indicator columns: {sorted(missing)}")
+    values = frame[ids].notna()
+    for column in frame[ids].select_dtypes(include=["object", "string"]):
+        values[column] &= frame[column].astype("string").str.strip().ne("").fillna(False)
+    return values.sum(axis=1)
+
+
+def build_reach_tables(country, summaries, indicators):
+    """Count distinct observed entities and native-level indicator observations."""
+    schools = set()
+    total = 0
+    monthly = []
+    for level in LEVELS:
+        frame = summaries[level]
+        if frame.empty:
+            continue
+        schools.update(frame["school_id"].dropna().astype(str).str.strip().loc[lambda s: s.ne("")])
+        ids = indicators.loc[(indicators["active"] == True) & (indicators["level"] == level), "id"].tolist()
+        counts = _observation_counts(frame, ids, level)
+        total += int(counts.sum())
+        months = reporting_month(frame)
+        monthly.append(pd.DataFrame({"month": months, "count": counts}).loc[counts.gt(0)])
+    reach = pd.DataFrame([{
+        "country": country, "schools": len(schools),
+        "teachers": _entity_keys([summaries["child"], summaries["teacher"]], "teacher_id"),
+        "children": _entity_keys([summaries["child"]], "child_id"),
+        "data_points": total,
+    }])
+    if monthly:
+        counts = pd.concat(monthly).dropna(subset=["month"]).groupby("month", as_index=False)["count"].sum()
+        counts.insert(0, "country", country)
+    else:
+        counts = pd.DataFrame(columns=["country", "month", "count"])
+    return reach, counts
+
+
+def outcome_series(frame, indicator):
+    """Monthly means at the indicator's native combined-table grain."""
+    if frame.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    if indicator not in frame or "date_time" not in frame:
+        raise ValueError(f"Combined data is missing {indicator} or date_time.")
+    data = frame[["date_time", indicator]].copy()
+    data["month"] = pd.to_datetime(data["date_time"], format="%Y-%m", errors="coerce")
+    data["value"] = pd.to_numeric(data[indicator], errors="coerce")
+    if (data[indicator].notna() & data["value"].isna()).any():
+        raise ValueError(f"Outcome {indicator} contains non-numeric values.")
+    if (data[indicator].notna() & data["month"].isna()).any():
+        raise ValueError(f"Outcome {indicator} contains invalid reporting months.")
+    data = data.dropna(subset=["month", "value"])
+    if data.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    series = data.groupby("month")["value"].agg(["mean", "count"]).rename(columns={"mean": "value"})
+    series = series.reindex(pd.date_range(series.index.min(), series.index.max(), freq="MS"))
+    return series.rename_axis("month").reset_index()
+
+
+def build_outcome_tables(country, combined, indicators, links):
+    """Build monthly outcome and disaggregation means for configured indicators."""
+    if not {"id", "level", "active"}.issubset(indicators.columns) or not {"indicator_id", "role"}.issubset(links.columns):
+        raise ValueError("Indicator or driver configuration is missing required columns.")
+    ids = links.loc[links["role"].isin(["outcome", "sub_indicator"]), "indicator_id"].drop_duplicates()
+    config = indicators.loc[indicators["id"].isin(ids) & (indicators["active"] == True)]
+    if config["id"].duplicated().any() or set(config["id"]) != set(ids) or not config["level"].isin(LEVELS).all():
+        raise ValueError("An outcome or sub-indicator has missing, inactive, duplicate, or unsupported metadata.")
+    series_rows, group_rows = [], []
+    for indicator in config.itertuples():
+        frame = combined[indicator.level]
+        series = outcome_series(frame, indicator.id).dropna(subset=["value"])
+        for row in series.itertuples(index=False):
+            series_rows.append({"country": country, "indicator_id": indicator.id,
+                                "month": row.month.strftime("%Y-%m"),
+                                "value": float(row.value), "count": int(row.count)})
+        if frame.empty:
+            continue
+        for dimension in DISAGGREGATIONS:
+            if dimension not in frame:
+                continue
+            data = frame[["date_time", indicator.id, dimension]].copy()
+            data["month"] = pd.to_datetime(data["date_time"], format="%Y-%m", errors="coerce").dt.strftime("%Y-%m")
+            data["group"] = data[dimension].astype("string").str.strip()
+            data["value"] = pd.to_numeric(data[indicator.id], errors="coerce")
+            data = data.dropna(subset=["month", "group", "value"])
+            data = data.loc[data["group"].ne("")]
+            grouped = data.groupby(["month", "group"], as_index=False)["value"].agg(value="mean", count="size")
+            for row in grouped.itertuples(index=False):
+                group_rows.append({"country": country, "indicator_id": indicator.id,
+                                   "month": row.month, "dimension": dimension,
+                                   "group_name": row.group, "value": float(row.value), "count": int(row.count)})
+    return (pd.DataFrame(series_rows, columns=["country", "indicator_id", "month", "value", "count"]),
+            pd.DataFrame(group_rows, columns=["country", "indicator_id", "month", "dimension", "group_name", "value", "count"]))
+
+
+def build_dashboard_tables(country, summaries, combined, indicators, links):
+    reach, counts = build_reach_tables(country, summaries, indicators)
+    outcomes, groups = build_outcome_tables(country, combined, indicators, links)
+    return {"reach": reach, "observation_counts": counts,
+            "outcome_monthly": outcomes, "outcome_groups": groups}
+
+
+def rebuild_dashboard_tables(country, client=None):
+    """Build portable frames and atomically replace one country's dashboard aggregates."""
+    if not isinstance(country, str) or not country.strip() or country.strip().lower() == "unknown":
+        raise ValueError("A valid country is required to build analytics.")
+    country = country.strip().lower()
+    database = client or create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
+    indicators = pd.DataFrame(fetch_all(database, "indicators", order="id", schema="config"))
+    links = pd.DataFrame(fetch_all(database, "driver_indicators", schema="config"))
+    summaries = {level: pd.DataFrame(fetch_all(database, f"summary_{level}_level",
+                                              country=country, order="_uuid", schema="data")) for level in LEVELS}
+    combined = {level: pd.DataFrame(fetch_all(database, f"combined_{level}_level",
+                                             country=country, order="id", schema="data")) for level in LEVELS}
+    frames = build_dashboard_tables(country, summaries, combined, indicators, links)
+    database.schema("analytics").rpc("replace_dashboard_analytics", {
+        "p_country": country,
+        **{f"p_{name}": _upsert_records(frame) for name, frame in frames.items()},
+    }).execute()
+    return frames
 
 
 #--------------------Aggregation helpers--------------------#
@@ -102,26 +229,27 @@ def _split_pipe(value):
 
 def _table_exists_with_rows(database, table):
     try:
-        return bool(database.table(table).select("*").limit(1).execute().data)
-    except Exception:
-        return False
+        return bool(database.schema("config").table(table).select("*").limit(1).execute().data)
+    except APIError as error:
+        if error.code in ("42P01", "PGRST205"):
+            return False
+        raise
 
 
 def list_drivers(database):
     """Driver ids from the drivers table (empty list if it is not populated)."""
-    try:
-        rows = database.table("drivers").select("driver_id").execute().data
-    except Exception:
-        return []
+    rows = fetch_all(database, "drivers", order="driver_id", schema="config")
     return sorted(r["driver_id"] for r in rows if r.get("driver_id"))
 
 
 def _indicator_metadata(driver_id, database):
     # driver_indicators is the source of truth; fall back to the pipe lists on indicators
     if _table_exists_with_rows(database, "driver_indicators"):
-        links = pd.DataFrame(
-            database.table("driver_indicators").select("*").eq("driver_id", driver_id).execute().data
-        )
+        links = pd.DataFrame(fetch_all(database, "driver_indicators", order="id", schema="config"))
+        links = links.loc[
+            (links["driver_id"] == driver_id)
+            & links["role"].isin(["context", "implementation_quality", "implementation_quantity", "outcome"])
+        ]
         if links.empty:
             raise ValueError(f"No indicators found for driver '{driver_id}'")
         links = links.drop(columns=["id"], errors="ignore").rename(
@@ -129,12 +257,7 @@ def _indicator_metadata(driver_id, database):
         )
         return links[["id", "driver_level", "report_agg"]].reset_index(drop=True)
 
-    all_indicators = pd.DataFrame(
-        database.table("indicators")
-        .select("*")
-        .execute()
-        .data
-    )
+    all_indicators = pd.DataFrame(fetch_all(database, "indicators", order="id", schema="config"))
     required = {"id", "driver_id", "driver_level", "report_agg"}
     missing = required.difference(all_indicators.columns)
     if missing:
@@ -164,12 +287,9 @@ def _indicator_metadata(driver_id, database):
     return pd.DataFrame(rows, columns=["id", "driver_level", "report_agg"])
 
 
-def _build_value_table(country, level, driver_id, indicators, database):
+def _build_value_table(country, level, driver_id, indicators, source):
     if level == "school":
         indicator_ids = indicators["id"].tolist()
-        source = pd.DataFrame(
-            fetch_all(database, f"combined_{level}_level")
-        )
         required_columns = {"country", "school_id", "round", "date_time", *indicator_ids}
         missing = required_columns.difference(source.columns)
         if missing:
@@ -182,6 +302,7 @@ def _build_value_table(country, level, driver_id, indicators, database):
         source = source.loc[
             :, ["country", "school_id", "round", "date_time", *indicator_ids]
         ].copy()
+        source["school_id"] = source["school_id"].astype("string")
         source["date_time"] = pd.to_datetime(source["date_time"], errors="coerce")
         source["country"] = source["country"].replace("unknown", country)
         source = source.loc[source["country"].astype(str).str.lower() == str(country).lower()].copy()
@@ -235,16 +356,25 @@ def _build_value_table(country, level, driver_id, indicators, database):
         return school_values
 
 
-def build_long_binary(country, level, driver_id, client=None):
-    database = client or supabase_client
-    indicators = _indicator_metadata(driver_id, database)
+def build_long_binary(country, level, driver_id, client):
+    if level != "school":
+        raise ValueError(f"Unsupported CIO level: {level!r}")
+    indicators = _indicator_metadata(driver_id, client)
+    source = pd.DataFrame(fetch_all(client, f"combined_{level}_level", order="id", schema="data"))
+    return build_long_binary_from_frames(country, level, driver_id, indicators, source)
+
+
+def build_long_binary_from_frames(country, level, driver_id, indicators, source):
+    """Calculate school indicator values and binary classifications without a database."""
+    if level != "school":
+        raise ValueError(f"Unsupported CIO level: {level!r}")
     levels = indicators.set_index("id")["driver_level"].to_dict()
     for required_level in ("implementation_quality", "implementation_quantity", "outcome"):
         if required_level not in levels.values():
             raise ValueError(f"Driver '{driver_id}' has no '{required_level}' indicators")
 
     values = _build_value_table(
-        country, level, driver_id, indicators, database
+        country, level, driver_id, indicators, source
     )
     long_table = values.melt(
         id_vars=["country", "school_id", "driver"],
@@ -252,11 +382,14 @@ def build_long_binary(country, level, driver_id, client=None):
         var_name="variable",
         value_name="value",
     )
+    long_table["value"] = pd.to_numeric(long_table["value"], errors="raise")
     long_table["variable_level"] = long_table["variable"].map(levels)
 
     outcome_rows = long_table["variable_level"] == "outcome"
     binary_rows = ~outcome_rows
-    long_table["value_binary"] = long_table["value"].astype(object)
+    long_table["value_binary"] = long_table["value"].map(
+        lambda value: str(value) if pd.notna(value) else None
+    )
 
     schools = long_table["school_id"] != "average"
     binary_data = long_table.loc[binary_rows & schools, ["variable", "value"]].copy()
@@ -369,6 +502,8 @@ def build_cio_table(long_table):
 #--------------------Narratives--------------------#
 
 def generate_narrative(cio_table):
+    from openai import OpenAI
+
     if cio_table.empty or "outcome" not in cio_table:
         raise ValueError("CIO table must contain outcome rows before generating narratives")
 
@@ -402,7 +537,7 @@ def generate_narrative(cio_table):
     {{"narratives": [{{"table_name": "context_name", "narrative": "..."}}]}}
     Use each context value lowercased as table_name (for example, "None" becomes "none").
     """
-    response = client.responses.create(
+    response = OpenAI(api_key=os.getenv("OPENAI_API_KEY")).responses.create(
         model="gpt-5-mini",
         input=prompt,
         text={"format": {"type": "json_object"}},
@@ -449,40 +584,33 @@ def _upsert_records(table):
     return records.to_dict(orient="records")
 
 
-def upsert_tables(supabase_client, long_table, cio_table, narratives):
-    supabase_client.table("indicator_values").upsert(
-        _upsert_records(long_table)
-    ).execute()
-    supabase_client.table("cio_table").upsert(
-        _upsert_records(cio_table)
-    ).execute()
-    supabase_client.table("narratives").upsert(
-        _upsert_records(narratives)
-    ).execute()
-
-
-def build_cmos(country="kenya", level="school", driver_id="d_01", client=None, regenerate_narratives=False):
-    database = client or supabase_client
+def build_cio_results(country, level, driver_id, client, regenerate_narratives=False):
+    if not isinstance(country, str) or not country.strip() or country.strip().lower() == "unknown":
+        raise ValueError("A valid country is required to build CIO analytics.")
+    country = country.strip().lower()
+    database = client
     long_table = build_long_binary(country, level, driver_id, client=database)
     cio_table = build_cio_table(long_table)
+    if cio_table.empty:
+        raise ValueError(f"No CIO combinations are available for {country} and {driver_id}.")
 
     existing = pd.DataFrame(
-        database.table("narratives").select("*")
+        database.schema("analytics").table("narratives").select("*")
         .eq("country", cio_table["country"].iloc[0]).eq("driver", driver_id)
         .execute().data
     )
     if not existing.empty and not regenerate_narratives:
         print(f"Narratives already exist for {driver_id}; skipping generation.")
-        narratives = existing
-        database.table("indicator_values").upsert(_upsert_records(long_table)).execute()
-        database.table("cio_table").upsert(_upsert_records(cio_table)).execute()
+        narratives = existing[["country", "driver", "table_name", "narrative", "generated_at"]]
     else:
         narratives = narrative_table(cio_table, driver_id)
-        upsert_tables(database, long_table, cio_table, narratives)
+    database.schema("analytics").rpc("replace_analytics_cio", {
+        "p_country": country,
+        "p_driver": driver_id,
+        "p_indicators": _upsert_records(long_table),
+        "p_cio": _upsert_records(cio_table),
+        "p_narratives": _upsert_records(narratives),
+    }).execute()
     return long_table, cio_table, narratives
 
 
-if __name__ == "__main__":
-    load_dotenv()
-    supabase_client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
-    build_cmos(client=supabase_client)

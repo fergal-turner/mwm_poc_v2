@@ -3,9 +3,10 @@
     --mwm-text: #f0f4f8;
     --mwm-panel: rgba(26, 39, 68, 0.90);
     --mwm-control: #2d3e52;
+    --mwm-control-accent: #45566d;
     --mwm-table-background: #1a2744;
     --mwm-border: rgba(226, 232, 240, 0.35);
-    --mwm-shadow: 0 0 18px rgba(255, 255, 255, 0.18);
+    --mwm-shadow: 0 0 12px rgba(255, 255, 255, 0.18);
     --mwm-focus: #cebcdb;
     --mwm-positive: #8dd3b5;
     --mwm-negative: #ed7b73;

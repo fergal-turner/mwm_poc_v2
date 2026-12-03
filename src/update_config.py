@@ -37,12 +37,12 @@ def build_create_sql(table, df):
             cols.append(f'"{c}" boolean')
         else:
             cols.append(f'"{c}" text')
-    return f'create table public."{table}" (\n  ' + ",\n  ".join(cols) + "\n);"
+    return f'create table config."{table}" (\n  ' + ",\n  ".join(cols) + "\n);"
 
 
 def table_exists(supabase, table):
     try:
-        supabase.table(table).select("id").limit(1).execute()
+        supabase.schema("config").table(table).select("id").limit(1).execute()
         return True
     except Exception as e:
         msg = str(e)
@@ -70,7 +70,7 @@ def add_missing_columns(table, df, existing_cols):
     if not missing:
         return
     db_url = os.getenv("SUPABASE_DB_URL")
-    stmts = [f'alter table public."{table}" add column if not exists "{c}" '
+    stmts = [f'alter table config."{table}" add column if not exists "{c}" '
              f'{"boolean" if c in BOOL_COLS else "text"};' for c in missing]
     if not db_url:
         print("CSV has columns not in the table. Run this SQL then re-run:\n" + "\n".join(stmts))
@@ -121,7 +121,7 @@ def sync_config(kind, csv_path=None):
 
     if table_exists(supabase, table):
         print(f"Table '{table}' exists - upserting.")
-        existing = supabase.table(table).select("*").limit(1).execute().data
+        existing = supabase.schema("config").table(table).select("*").limit(1).execute().data
         if existing:
             add_missing_columns(table, df, existing[0].keys())
     else:
@@ -130,7 +130,7 @@ def sync_config(kind, csv_path=None):
 
     records = to_records(df)
     for i in range(0, len(records), BATCH_SIZE):
-        supabase.table(table).upsert(records[i:i + BATCH_SIZE], on_conflict="id").execute()
+        supabase.schema("config").table(table).upsert(records[i:i + BATCH_SIZE], on_conflict="id").execute()
     print(f"Upserted {len(records)} rows into '{table}'.")
 
 

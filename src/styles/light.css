@@ -1,9 +1,10 @@
 :root {
-    --mwm-background: var(--mwm-biscuit);
+    --mwm-background: var(--mwm-grey100);
     --mwm-text: var(--mwm-charcoal);
-    --mwm-panel: rgba(250, 249, 245, 0.878);
+    --mwm-panel: #faf9f566;
     /* --mwm-panel: rgba(0, 0, 0, 0); */
     --mwm-control: #faf9f5;
+    --mwm-control-accent: #efe9f3;
     --mwm-table-background: #faf9f5;
     --mwm-border: rgba(34, 34, 33, 0.55);
     --mwm-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);

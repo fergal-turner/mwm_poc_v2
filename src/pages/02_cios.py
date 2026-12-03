@@ -30,7 +30,7 @@ time_1 = time.perf_counter()
 
 
 if school_table_all.empty or cio_table_all.empty or narratives_all.empty:
-    st.warning(f"No complete results for {COUNTRY.title()} yet. Run the pipeline (including build_cmos) first.")
+    st.warning(f"No complete results for {COUNTRY.title()} yet. Run the analytics pipeline first.")
     st.stop()
 
 #----------- Driver Selector -------------------

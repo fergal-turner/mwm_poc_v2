@@ -48,7 +48,7 @@ def calculate_dims(df, metadata=None):
     def load_dimensions_df(supabase):
 
         dim_df = pd.DataFrame(
-            supabase.table("dimensions")
+            supabase.schema("config").table("dimensions")
             .select("*")
             .eq("active", True)
             .execute()
@@ -177,7 +177,7 @@ def calculate_indicators(df, metadata):
     def load_indicators_df(supabase, level):
 
         ind_df = pd.DataFrame(
-            supabase.table("indicators")
+            supabase.schema("config").table("indicators")
             .select("*")
             .eq("active", True)
         .eq("level", level)
@@ -473,7 +473,7 @@ def aggregates(dataset):
     df, available_indicators, missing_indicators = calculate_indicators(df, metadata)
 
     # The log row was already created by update_log() during ingest; update it by form_id and country
-    log_update = supabase.table("import_log").update({
+    log_update = supabase.schema("config").table("import_log").update({
             "available_dimensions": available_dimensions,
             "missing_dimensions": missing_dimensions,
             "available_indicators": available_indicators,

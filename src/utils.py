@@ -4,13 +4,18 @@ import hashlib
 import json
 from pathlib import Path
 
+from postgrest.exceptions import APIError
 
-def ensure_table(supabase, table_name, create_sql):
+
+def ensure_table(supabase, table_name, create_sql, *, schema):
+    database = supabase.schema(schema)
     try:
-        supabase.table(table_name).select("*").limit(1).execute()
+        database.table(table_name).select("*").limit(1).execute()
         print(f"{table_name} exists")
-    except Exception:
-        supabase.rpc(
+    except APIError as error:
+        if error.code not in ("42P01", "PGRST205"):
+            raise
+        database.rpc(
             "execute_sql",
             {"sql": create_sql}
         ).execute()

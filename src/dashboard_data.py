@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from db import load_data
+from build_analytics_tables import build_reach_tables, outcome_series
 
 
 LEVELS = ("child", "teacher", "school")
@@ -42,6 +43,66 @@ def load_combined_level(country, level, indicators):
         ["school_id", "date_time"] + [name for name, _ in DISAGGREGATIONS] + ids
     ))
     return load_data(f"combined_{level}_level", country, columns=",".join(columns), order="id")
+
+
+def load_outcome_data(country, level, indicator, include_disaggregations=True):
+    columns = ["date_time", indicator]
+    if include_disaggregations:
+        columns += [name for name, _ in DISAGGREGATIONS]
+    return load_data(
+        f"combined_{level}_level", country, columns=",".join(dict.fromkeys(columns)),
+        order="id", not_null=(indicator,),
+    )
+
+
+def load_dashboard_analytics(country):
+    reach = load_data("reach", country)
+    counts = load_data("observation_counts", country, order="month")
+    outcomes = load_data("outcome_monthly", country, order="month")
+    return reach, counts, outcomes
+
+
+def analytics_reach(reach, counts, now):
+    if len(reach) != 1:
+        raise ValueError("Dashboard reach is missing or has duplicate country rows; rebuild analytics.")
+    previous = (pd.Timestamp(now).to_period("M") - 1).strftime("%Y-%m")
+    result = reach.iloc[0].to_dict()
+    result["previous_month"] = previous
+    result["last_month_points"] = int(counts.loc[counts["month"] == previous, "count"].sum()) if not counts.empty else 0
+    result["latest_month"] = counts["month"].max() if not counts.empty else None
+    return result
+
+
+def analytics_series(outcomes, indicator):
+    if outcomes.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    data = outcomes.loc[outcomes["indicator_id"] == indicator, ["month", "value", "count"]].copy()
+    if data.empty:
+        return pd.DataFrame(columns=["month", "value", "count"])
+    data["month"] = pd.to_datetime(data["month"], format="%Y-%m", errors="raise")
+    data = data.set_index("month").sort_index()
+    data = data.reindex(pd.date_range(data.index.min(), data.index.max(), freq="MS"))
+    return data.rename_axis("month").reset_index()
+
+
+def load_outcome_groups(country, indicator):
+    return load_data("outcome_groups", country, order="month", equals=(("indicator_id", indicator),))
+
+
+def analytics_disaggregation(groups, dimension, month):
+    if groups.empty:
+        return pd.DataFrame(columns=["group", "value", "count"])
+    data = groups.loc[groups["dimension"] == dimension].copy()
+    if month is not None:
+        data = data.loc[data["month"] == month]
+    if data.empty:
+        return pd.DataFrame(columns=["group", "value", "count"])
+    data["weighted_value"] = data["value"] * data["count"]
+    result = data.groupby("group_name", as_index=False).agg(
+        weighted_value=("weighted_value", "sum"), count=("count", "sum")
+    )
+    result["value"] = result["weighted_value"] / result["count"]
+    return result.rename(columns={"group_name": "group"})[["group", "value", "count"]]
 
 
 def load_all_drivers_data(country):
@@ -111,86 +172,18 @@ def configured_sub_indicators(links, outcome_id):
     return sub.loc[sub["parent_indicator_id"] == outcome_id, "indicator_id"].drop_duplicates().tolist()
 
 
-def reporting_month(frame):
-    """Return reporting months, using observation dates where month is absent."""
-    dates = frame.get("date_time", pd.Series(None, index=frame.index, dtype="object"))
-    months = frame.get("year_month", pd.Series(None, index=frame.index, dtype="object"))
-    present = months.notna() & months.astype(str).str.strip().ne("")
-    dates = months.where(present, dates)
-    return pd.to_datetime(dates, errors="coerce", format="mixed", utc=True).dt.strftime("%Y-%m")
-
-
-def _entity_keys(frames, entity):
-    pieces = []
-    for frame in frames:
-        if {"school_id", entity}.issubset(frame.columns):
-            part = frame[["school_id", entity]].dropna().astype(str).apply(lambda col: col.str.strip())
-            pieces.append(part.loc[part["school_id"].ne("") & part[entity].ne("")])
-    return len(pd.concat(pieces, ignore_index=True).drop_duplicates()) if pieces else 0
-
-
 def reach_metrics(summaries, indicators, now):
-    """Count observed entities and native-level, non-null indicator observations."""
-    schools = set()
-    total_points = 0
-    last_month_points = 0
-    latest = None
-    previous_month = (pd.Timestamp(now).to_period("M") - 1).strftime("%Y-%m")
-    for level in LEVELS:
-        frame = summaries[level]
-        if frame.empty:
-            continue
-        schools.update(frame["school_id"].dropna().astype(str).str.strip().loc[lambda s: s.ne("")])
-        ids = indicators.loc[(indicators["active"] == True) & (indicators["level"] == level), "id"].tolist()
-        missing = set(ids).difference(frame.columns)
-        if missing:
-            raise ValueError(f"{level} summary is missing indicator columns: {sorted(missing)}")
-        values = frame[ids].notna()
-        for column in frame[ids].select_dtypes(include=["object", "string"]):
-            values[column] &= frame[column].astype("string").str.strip().ne("").fillna(False)
-        points_per_row = values.sum(axis=1)
-        months = reporting_month(frame)
-        total_points += int(points_per_row.sum())
-        last_month_points += int(points_per_row.loc[months == previous_month].sum())
-        available = months.loc[points_per_row.gt(0)].dropna()
-        if not available.empty:
-            latest = max(latest, available.max()) if latest else available.max()
-    return {
-        "schools": len(schools),
-        "teachers": _entity_keys([summaries["child"], summaries["teacher"]], "teacher_id"),
-        "children": _entity_keys([summaries["child"]], "child_id"),
-        "data_points": total_points,
-        "last_month_points": last_month_points,
-        "previous_month": previous_month,
-        "latest_month": latest,
-    }
-
-
-def outcome_series(frame, indicator):
-    """Monthly means at the indicator's native combined-table grain."""
-    if frame.empty:
-        return pd.DataFrame(columns=["month", "value", "count"])
-    if indicator not in frame or "date_time" not in frame:
-        raise ValueError(f"Combined data is missing {indicator} or date_time.")
-    data = frame[["date_time", indicator]].copy()
-    data["month"] = pd.to_datetime(data["date_time"], format="%Y-%m", errors="coerce")
-    data["value"] = pd.to_numeric(data[indicator], errors="coerce")
-    if (data[indicator].notna() & data["value"].isna()).any():
-        raise ValueError(f"Outcome {indicator} contains non-numeric values.")
-    if (data[indicator].notna() & data["month"].isna()).any():
-        raise ValueError(f"Outcome {indicator} contains invalid reporting months.")
-    data = data.dropna(subset=["month", "value"])
-    if data.empty:
-        return pd.DataFrame(columns=["month", "value", "count"])
-    series = data.groupby("month")["value"].agg(["mean", "count"]).rename(columns={"mean": "value"})
-    series = series.reindex(pd.date_range(series.index.min(), series.index.max(), freq="MS"))
-    return series.rename_axis("month").reset_index()
+    reach, counts = build_reach_tables("", summaries, indicators)
+    result = analytics_reach(reach, counts, now)
+    result.pop("country")
+    return result
 
 
 def disaggregation_observations(frame, indicator, dimension, month):
-    if dimension not in frame:
+    if frame.empty or dimension not in frame:
         return pd.DataFrame(columns=["group", "value"])
-    data = frame.loc[frame["date_time"] == month, [dimension, indicator]].copy()
+    rows = frame["date_time"] == month if month is not None else pd.Series(True, index=frame.index)
+    data = frame.loc[rows, [dimension, indicator]].copy()
     data["value"] = pd.to_numeric(data[indicator], errors="coerce")
     data["group"] = data[dimension].astype("string").str.strip()
     data = data.dropna(subset=["group", "value"])

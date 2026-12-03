@@ -28,7 +28,7 @@ t1 = time.perf_counter()
 
 
 if indicator_table.empty:
-    st.warning(f"No complete results for {COUNTRY.title()} yet. Run the pipeline (including build_cmos) first.")
+    st.warning(f"No complete results for {COUNTRY.title()} yet. Run the analytics pipeline first.")
     st.stop()
 
 #------------School Selector--------------------------------------------

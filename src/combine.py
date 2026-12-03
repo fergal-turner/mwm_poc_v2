@@ -20,11 +20,11 @@ CHILD_KEYS = ["country", "school_id", "child_id", "date_time"]
 ENTITY_COLUMNS = {"child_id", "teacher_id"}
 
 
-def fetch_all(client, table, page_size=2000, country=None, order=None):
+def fetch_all(client, table, page_size=2000, country=None, order=None, *, schema):
     """Read all rows, optionally filtering by country and ordering for pagination."""
     rows, start = [], 0
     while True:
-        query = client.table(table).select("*")
+        query = client.schema(schema).table(table).select("*")
         if country:
             query = query.ilike("country", country)
         if order:
@@ -78,7 +78,7 @@ def combined_df(dataset, client=None):
     df = df.astype(object).where(pd.notna(df), None)
 
     records = df.to_dict(orient="records")
-    table = client.table(f"summary_{level}_level")
+    table = client.schema("data").table(f"summary_{level}_level")
     for start in range(0, len(records), UPSERT_CHUNK):
         table.upsert(records[start:start + UPSERT_CHUNK], on_conflict="_uuid").execute()
     return df
@@ -213,8 +213,8 @@ def rebuild_combined(country, client=None):
     """Atomically replace all three combined tables for one country."""
     country = _country(country)
     client = client or create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
-    dimensions = pd.DataFrame(fetch_all(client, "dimensions"))
-    indicators = pd.DataFrame(fetch_all(client, "indicators"))
+    dimensions = pd.DataFrame(fetch_all(client, "dimensions", schema="config"))
+    indicators = pd.DataFrame(fetch_all(client, "indicators", schema="config"))
     for frame, required, name in [
         (dimensions, {"id", "agg_method"}, "dimensions"),
         (indicators, {"id", "level", "agg_method"}, "indicators"),
@@ -222,7 +222,7 @@ def rebuild_combined(country, client=None):
         if not required.issubset(frame.columns):
             raise ValueError(f"{name} configuration is missing {sorted(required - set(frame.columns))}.")
     summaries = {
-        level: pd.DataFrame(fetch_all(client, f"summary_{level}_level", country=country, order="_uuid"))
+        level: pd.DataFrame(fetch_all(client, f"summary_{level}_level", country=country, order="_uuid", schema="data"))
         for level in LEVELS
     }
     frames = build_combined_frames(summaries, dimensions, indicators, country)
@@ -230,7 +230,7 @@ def rebuild_combined(country, client=None):
         level: frame.astype(object).where(pd.notna(frame), None).to_dict(orient="records")
         for level, frame in frames.items()
     }
-    client.rpc("replace_combined_country", {
+    client.schema("data").rpc("replace_combined_country", {
         "p_country": country,
         "p_child": records["child"],
         "p_teacher": records["teacher"],

@@ -29,7 +29,7 @@ COUNTRIES = {
 
 # --------------------------------------------------------------------------
 # Config (driver_indicators is the source of truth; indicators.csv also carries
-# compatibility columns driver_id/driver_level/report_agg for the current build_cmos)
+# compatibility columns driver_id/driver_level/report_agg for the analytics builder)
 # --------------------------------------------------------------------------
 DRIVERS = [
     ("d_01", "Teacher professional development", "Teachers attend CPD and coaching that improves classroom practice and learning.", "school"),
@@ -281,16 +281,17 @@ def write_schema():
             "school": "country, school_id, date_time",
         }
         tail = f",\n  constraint {name}_key unique ({keys[key]})" if key != "uuid" else ""
-        return f"create table public.{name} (\n  " + ",\n  ".join([first] + body) + tail + "\n);\n"
+        return f"create table data.{name} (\n  " + ",\n  ".join([first] + body) + tail + "\n);\n"
 
     sql = [
         "-- DESTRUCTIVE: drops and recreates the combined tables and clears pipeline outputs.",
         "-- Run in the Supabase SQL editor.",
         "-- Config tables are created/synced with: python -m src.update_config <table> <csv>",
         "",
-        "drop table if exists summary_child_level, summary_teacher_level, summary_school_level,",
-        "  combined_child_level, combined_teacher_level, combined_school_level;",
-        "truncate table indicator_values, cio_table, narratives, import_log;",
+        "drop table if exists data.summary_child_level, data.summary_teacher_level, data.summary_school_level,",
+        "  data.combined_child_level, data.combined_teacher_level, data.combined_school_level;",
+        "truncate table analytics.reach, analytics.observation_counts, analytics.outcome_monthly,",
+        "  analytics.outcome_groups, analytics.indicator_values, analytics.cio_table, analytics.narratives, config.import_log;",
         "",
         table("summary_child_level", "uuid"),
         table("summary_teacher_level", "uuid"),
@@ -298,7 +299,16 @@ def write_schema():
         table("combined_child_level", "child"),
         table("combined_teacher_level", "teacher"),
         table("combined_school_level", "school"),
-        (ROOT.parent / "config" / "combined_rollup.sql").read_text(encoding="utf-8"),
+        "grant usage on schema data to service_role;",
+        "grant select, insert, update, delete on data.summary_child_level, data.summary_teacher_level,",
+        "  data.summary_school_level, data.combined_child_level, data.combined_teacher_level, data.combined_school_level to service_role;",
+        "grant usage, select on sequence data.combined_child_level_id_seq, data.combined_teacher_level_id_seq,",
+        "  data.combined_school_level_id_seq to service_role;",
+        (ROOT.parent / "config" / "schema_migration.sql").read_text(encoding="utf-8")
+        .split("-- Keep the existing public RPC name and its execute grants.\n", 1)[1]
+        .split("\nnotify pgrst", 1)[0]
+        .replace("function public.replace_combined_country(", "function data.replace_combined_country(", 1),
+        "notify pgrst, 'reload schema';",
     ]
     (ROOT / "schema.sql").write_text("\n".join(sql), encoding="utf-8")
 

@@ -95,6 +95,7 @@ def apply_ui_theme(name):
     st.markdown(
         f"<style>{styles}</style>"
         f"<style>:root {{ --mwm-biscuit: {Colors.biscuit}; "
+        f"--mwm-grey100: {Colors.grey_100}; "
         f"--mwm-charcoal: {Colors.grey_1000}; }}</style>",
         unsafe_allow_html=True,
     )
