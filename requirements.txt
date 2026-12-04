@@ -12,5 +12,5 @@ numpy
 matplotlib
 seaborn
 plotly
-streamlit
+streamlit>=1.65.0
 supabase

@@ -59,6 +59,14 @@ def combined_df(dataset, client=None):
     df = dataset.df_short.copy()
     if "_uuid" not in df or df["_uuid"].isna().any() or df["_uuid"].astype(str).str.strip().eq("").any():
         raise ValueError("Every observation must have a non-empty _uuid.")
+    required_ids = {"child": ("school_id", "child_id"), "teacher": ("school_id", "teacher_id"),
+                    "school": ("school_id",)}[level]
+    for key in required_ids:
+        if key not in df:
+            raise ValueError(f"{level} observations are missing required {key}.")
+        missing = df[key].isna() | df[key].astype(str).str.strip().eq("")
+        if missing.any():
+            raise ValueError(f"{level} observations have {missing.sum()} missing or invalid {key} value(s).")
     df["_uuid"] = df["_uuid"].astype(str)
     if "country" in df:
         countries = df["country"].dropna().astype(str).str.strip().str.lower()

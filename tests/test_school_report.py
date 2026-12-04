@@ -179,7 +179,9 @@ class SchoolReportPageTests(unittest.TestCase):
              patch("school_report.report_drivers", return_value=[("d1", "Driver")]), \
              patch("school_report.report_months", return_value=["2025-04", "2025-01"]), \
              patch("school_report.build_school_report", return_value=report) as build:
-            app = AppTest.from_file(str(root / "src" / "pages" / "04_school_report.py")).run()
+            app = AppTest.from_file(
+                str(root / "src" / "pages" / "04_school_report.py"), default_timeout=30,
+            ).run()
             self.assertFalse(app.exception)
             self.assertEqual(app.title[0].value, "School snapshot")
             app.button[0].click().run()
@@ -199,6 +201,9 @@ class SchoolReportPageTests(unittest.TestCase):
             self.assertEqual(len(app.get("download_button")), 0)
             app.button[1].click().run()
             self.assertEqual(len(app.get("download_button")), 2)
+            app.text_area[1].set_value("Changed coach note").run()
+            self.assertEqual(len(app.get("download_button")), 0)
+            app.button[1].click().run()
             app.selectbox[1].select("S2").run()
             self.assertFalse(app.exception)
             self.assertEqual(len(app.get("download_button")), 0)

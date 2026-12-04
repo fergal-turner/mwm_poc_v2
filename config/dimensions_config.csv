@@ -6,7 +6,7 @@ admin2,categorical,"admin2,district,county,subcounty,municipality,city,borough,a
 admin3,categorical,"admin3,ward,village,subdistrict,community,parish,sector,cell,block,ward_name,village_name,community_name",,,,first,,TRUE
 location,categorical,location,"urban,rural",,,first,,TRUE
 protection_status,categorical,protection_status,,,,first,,TRUE
-school_id,categorical,"school_id,school,school_name,centre,centre_name,center,center_name",,,,first,,TRUE
+school_id,categorical,"school_id,school_code,centre_id,centre_code,center_id,center_code",,,,first,,TRUE
 sex,categorical,"sex,gender,child_sex,child_gender","male,female",,,first,,TRUE
 age,ordinal,"age,child_age",,,,last,,TRUE
 disability,categorical,disability_status,"disability,no_disability",,,first,,TRUE

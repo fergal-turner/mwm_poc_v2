@@ -65,8 +65,10 @@ if st.button("Build preview", type="primary"):
         preview = {"selection": selection, "report": report}
         st.session_state["school_report_preview"] = preview
 
-if preview:
-    report = preview["report"]
+
+@st.fragment
+def render_report_preview(report, selection, key_suffix):
+    country, school, month, _ = selection
     st.subheader("Report preview")
     st.caption(f"{school} · {country.title()} · {month}")
     notes = {}
@@ -115,3 +117,7 @@ if preview:
             "Download A4 PDF", saved["pdf"], file_name=report_filename(country, school, "pdf"),
             mime="application/pdf", on_click="ignore",
         )
+
+
+if preview:
+    render_report_preview(preview["report"], selection, key_suffix)

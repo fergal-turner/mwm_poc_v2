@@ -1,10 +1,12 @@
+import logging
 import time
 
 import pandas as pd
 import streamlit as st
 
 from dashboard_data import (
-    analytics_reach, analytics_series, load_config, load_dashboard_analytics, outcome_config,
+    analytics_reach, analytics_series, load_all_drivers_data, load_cio_data, load_config,
+    load_dashboard_analytics, load_outcome_groups, outcome_config,
 )
 from dashboard_elements import apply_ui_theme, select_ui_theme
 
@@ -93,3 +95,40 @@ with st.expander("Performance timings"):
              f"Reach calculations: {reach_time:.3f}s")
     st.write(f"Outcome loading: {outcome_load_time:.3f}s · Snapshots: {snapshot_time:.3f}s · "
              f"Page total: {time.perf_counter() - page_start:.3f}s")
+
+
+@st.fragment(parallel=True)
+def warm_page_caches(country, outcomes, monthly_outcomes):
+    from school_report import report_drivers, report_months, school_options
+
+    status = st.empty()
+    status.caption("Preparing data for other pages...")
+    failed = False
+
+    def warm(label, loader, *args):
+        nonlocal failed
+        try:
+            return loader(*args)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not warm %s cache", label)
+            failed = True
+            return None
+
+    warm("all drivers", load_all_drivers_data, country)
+    warm("CIO", load_cio_data, country)
+    if not outcomes.empty:
+        first = outcomes.iloc[0]
+        if not analytics_series(monthly_outcomes, first["indicator_id"]).dropna(subset=["value"]).empty:
+            warm("outcome groups", load_outcome_groups, country, first["indicator_id"])
+    warm("report drivers", report_drivers)
+    schools = warm("school options", school_options, country)
+    if schools:
+        warm("report months", report_months, country, schools[0])
+
+    if failed:
+        status.warning("Some data could not be prepared in advance. Pages will load it when opened.")
+    else:
+        status.caption("Data for other pages prepared.")
+
+
+warm_page_caches(country, outcomes, monthly_outcomes)

@@ -6,6 +6,12 @@ from dotenv import load_dotenv
 import pandas as pd
 from supabase import create_client
 
+ID_COLUMNS = {
+    "school_id": ["school_id", "school_code", "centre_id", "centre_code", "center_id", "center_code"],
+    "teacher_id": ["teacher_id", "teacher_code", "facilitator_id"],
+    "child_id": ["child_id", "learner_id", "student_id"],
+}
+
 # ========================================================================
 # DIMENSION CALCULATION
 # ========================================================================
@@ -101,6 +107,10 @@ def calculate_dims(df, metadata=None):
             if pd.notna(dim["columns"])
             else []
         )
+        if dim_id in ID_COLUMNS:
+            candidates = ID_COLUMNS[dim_id].copy()
+            if dim_id == "child_id" and metadata.get("level") == "child":
+                candidates.append("uid")
 
         col = resolve_column(candidates)
 
@@ -481,7 +491,7 @@ def aggregates(dataset):
             }).eq("form_id", metadata["form_id"]).execute()
     
 
-    if 'uid' in df.columns:
+    if 'uid' in df.columns and not (metadata.get("level") == "child" and "child_id" in available_dimensions):
         df_short = df[['uid'] + available_dimensions + available_indicators + ["_uuid"]]
     else:
         df_short = df[available_dimensions + available_indicators + ["_uuid"]]

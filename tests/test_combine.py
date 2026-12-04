@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import pandas as pd
 from postgrest.exceptions import APIError
 
-from src.combine import build_combined_frames, combine, fetch_all
-from src.aggregate import calculate_dims
+from src.combine import build_combined_frames, combine, combined_df, fetch_all
+from src.aggregate import aggregates, calculate_dims
 from unittest.mock import MagicMock, patch
 
-from src.ingest import add_to_log
+from src.ingest import add_to_log, build_dataset, drop_child_name_cols
 from src.update_config import build_create_sql, table_exists
 from src.utils import ensure_table
 
@@ -203,6 +203,113 @@ class FakeClient:
 
 
 class CombinePipelineTests(unittest.TestCase):
+    def test_kobo_child_uid_and_school_alias_reach_summary_without_names(self):
+        data = pd.DataFrame([{
+            "_uuid": "submission-1", "uid": "C1", "school_code": "S1",
+            "Child Name": "Child", "school_name": "School", "child_score": 4,
+        }])
+        config = [
+            {"id": "school_id", "type": "categorical", "columns": "school_id,school_name"},
+            {"id": "child_id", "type": "categorical", "columns": "child_id"},
+        ]
+        client = MagicMock()
+        client.schema.return_value.table.return_value.select.return_value.eq.return_value.execute.return_value.data = config
+        with patch("src.ingest.get_kobo_data", return_value=(data, pd.DataFrame())), \
+             patch("src.ingest.add_to_log", return_value={
+                 "level": "child", "country": "Example", "form_id": "f1",
+             }), \
+             patch("src.ingest.update_log"), \
+             patch("src.aggregate.create_client", return_value=client), \
+             patch("src.aggregate.calculate_indicators", side_effect=lambda df, metadata:
+                   (df, ["child_score"], [])):
+            dataset = build_dataset(BASE_URL="kobo", ASSET_ID="form", API_KEY="token")
+            aggregates(dataset)
+        database = FakeClient()
+        combined_df(dataset, database)
+        self.assertEqual(database.tables["summary_child_level"], [{
+            "_uuid": "submission-1", "country": "example", "school_id": "S1",
+            "child_id": "C1", "child_score": 4, "date_time": None,
+        }])
+        self.assertNotIn("Child Name", dataset.df.columns)
+        self.assertNotIn("school_name", dataset.df.columns)
+
+    def test_name_fields_are_removed_without_dropping_ids_or_other_dimensions(self):
+        names = ["Child Name", "TEACHER_NAME", "parent_full_name", "school_name",
+                 "name", "last_name", "surname", "learnerFullName", "name_of_respondent"]
+        row = {name: "Example" for name in names}
+        row.update({"child_id": "C1", "school_id": "S1", "programme_name": "Programme"})
+        dataset = SimpleNamespace(df=pd.DataFrame([row]))
+        result = drop_child_name_cols(dataset).df
+        self.assertEqual(list(result.columns), ["child_id", "school_id", "programme_name"])
+
+    def test_id_aliases_prefer_ids_and_never_resolve_school_names(self):
+        config = [
+            {"id": "school_id", "type": "categorical", "columns": "school_name,school_id"},
+            {"id": "teacher_id", "type": "categorical", "columns": "teacher_id"},
+            {"id": "child_id", "type": "categorical", "columns": "child_id"},
+        ]
+        client = MagicMock()
+        client.schema.return_value.table.return_value.select.return_value.eq.return_value.execute.return_value.data = config
+        with patch("src.aggregate.create_client", return_value=client):
+            frame = pd.DataFrame({
+                "school_name": ["School"], "school_code": ["S1"], "teacher_code": ["T1"],
+                "uid": ["C1"], "child_id": ["C2"],
+            })
+            result, available, _ = calculate_dims(frame, {"level": "child"})
+            self.assertEqual((result.loc[0, "school_id"], result.loc[0, "teacher_id"],
+                              result.loc[0, "child_id"]), ("S1", "T1", "C2"))
+            self.assertEqual(set(available), {"school_id", "teacher_id", "child_id"})
+            frame["school_id"] = "S2"
+            result, _, _ = calculate_dims(frame, {"level": "child"})
+            self.assertEqual(result.loc[0, "school_id"], "S2")
+            frame = pd.DataFrame({"school_name": ["School"], "uid": ["C1"]})
+            result, available, missing = calculate_dims(frame, {"level": "child"})
+            self.assertEqual(result.loc[0, "child_id"], "C1")
+            self.assertIn("school_id", missing)
+            self.assertNotIn("school_id", result.columns)
+            _, available, missing = calculate_dims(frame, {"level": "teacher"})
+            self.assertIn("child_id", missing)
+
+    def test_child_uid_is_persisted_as_child_id_not_a_separate_column(self):
+        frame = pd.DataFrame({"uid": ["C1"], "child_id": ["C1"], "school_id": ["S1"], "_uuid": ["u1"]})
+        dataset = SimpleNamespace(df=frame, metadata={"level": "child", "form_id": "f1"})
+        client = MagicMock()
+        with patch("src.aggregate.create_client", return_value=client), \
+             patch("src.aggregate.calculate_dims", return_value=(frame, ["school_id", "child_id"], [])), \
+             patch("src.aggregate.calculate_indicators", return_value=(frame, [], [])):
+            result = aggregates(dataset)
+        self.assertEqual(result.df_short.columns.tolist(), ["school_id", "child_id", "_uuid"])
+        self.assertEqual(result.df_short.loc[0, "child_id"], "C1")
+
+    def test_missing_ids_are_rejected_before_upsert(self):
+        cases = [
+            ("child", {"school_id": "S1"}, "child_id"),
+            ("child", {"school_id": "S1", "child_id": "  "}, "child_id"),
+            ("teacher", {"school_id": "S1", "teacher_id": None}, "teacher_id"),
+            ("school", {"school_id": ""}, "school_id"),
+        ]
+        for level, ids, missing in cases:
+            with self.subTest(level=level, missing=missing, ids=ids):
+                client = MagicMock()
+                dataset = SimpleNamespace(
+                    metadata={"level": level, "country": "Example"},
+                    df_short=pd.DataFrame([{"_uuid": "u1", **ids}]),
+                )
+                with self.assertRaisesRegex(ValueError, missing):
+                    combined_df(dataset, client)
+                client.schema.assert_not_called()
+        client = MagicMock()
+        dataset = SimpleNamespace(
+            metadata={"level": "child", "country": "Example"},
+            df_short=pd.DataFrame([
+                {"_uuid": "u1", "school_id": "S1", "child_id": "C1"},
+                {"_uuid": "u2", "school_id": "S1", "child_id": None},
+            ]),
+        )
+        with self.assertRaisesRegex(ValueError, "child_id"):
+            combined_df(dataset, client)
+        client.schema.assert_not_called()
+
     def test_fetch_all_requires_an_explicit_schema(self):
         with self.assertRaises(TypeError):
             fetch_all(MagicMock(), "indicators")

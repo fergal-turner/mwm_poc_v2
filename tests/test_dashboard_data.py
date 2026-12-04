@@ -391,6 +391,143 @@ class DashboardChartsTests(unittest.TestCase):
 
 
 class DashboardNavigationTests(unittest.TestCase):
+    def test_outcome_controls_preserve_lazy_detail_and_tab_selection(self):
+        from streamlit.testing.v1 import AppTest
+
+        indicators = pd.DataFrame([
+            {"id": "score", "level": "child", "label": "Score", "description": "", "active": True},
+            {"id": "attendance", "level": "child", "label": "Attendance", "description": "", "active": True},
+        ])
+        links = pd.DataFrame([
+            {"indicator_id": "score", "role": "outcome"},
+            {"indicator_id": "attendance", "role": "outcome"},
+        ])
+        frame = pd.DataFrame([
+            {"date_time": "2025-01", "school_id": "S1", "sex": "female", "age_group": "6-8",
+             "disability": "no", "displacement_status": "host", "score": 2, "attendance": 0.5},
+            {"date_time": "2025-03", "school_id": "S1", "sex": "female", "age_group": "6-8",
+             "disability": "no", "displacement_status": "host", "score": 4, "attendance": 0.8},
+        ])
+        analytics = build_dashboard_tables(
+            "syria", {level: pd.DataFrame() for level in ("child", "teacher", "school")},
+            {"child": frame, "teacher": pd.DataFrame(), "school": pd.DataFrame()}, indicators, links,
+        )
+        with patch("dashboard_data.load_config", return_value=(indicators, links)), \
+             patch("dashboard_data.load_dashboard_analytics", return_value=(
+                 analytics["reach"], analytics["observation_counts"], analytics["outcome_monthly"])), \
+             patch("dashboard_data.load_outcome_groups", side_effect=lambda country, indicator:
+                   analytics["outcome_groups"].loc[analytics["outcome_groups"]["indicator_id"] == indicator]), \
+             patch("dashboard_data.load_outcome_data", return_value=frame) as detail, \
+             patch("dashboard_charts.disaggregation_lollipops", wraps=disaggregation_lollipops) as lollipops:
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "src" / "pages" / "03_outcomes.py"),
+                default_timeout=30,
+            ).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "4.00")
+            self.assertEqual(lollipops.call_args_list[0].args[0].iloc[0]["value"], 4)
+            detail.assert_not_called()
+            app.toggle[0].set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(lollipops.call_args_list[4].args[0].iloc[0]["value"], 3)
+            detail.assert_not_called()
+            app.toggle[1].set_value(True).run()
+            self.assertFalse(app.exception)
+            detail.assert_called_with("syria", "child", "score")
+            app.session_state["outcome_tab"] = "Attendance"
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "0.80")
+            self.assertTrue(app.toggle[1].value)
+            detail.assert_called_with("syria", "child", "attendance")
+            app.sidebar.selectbox[0].select("sudan").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "4.00")
+            self.assertTrue(app.toggle[1].value)
+            detail.assert_called_with("sudan", "child", "score")
+
+    def test_homepage_warms_page_queries_for_selected_country(self):
+        from streamlit.testing.v1 import AppTest
+        from dashboard_data import load_all_drivers_data, load_cio_data, load_outcome_groups
+        from school_report import report_drivers, report_months, school_options
+
+        indicators = pd.DataFrame([
+            {"id": "score", "level": "child", "label": "Score", "description": "", "active": True},
+        ])
+        links = pd.DataFrame([{"indicator_id": "score", "role": "outcome"}])
+        reach = pd.DataFrame([{"schools": 1, "teachers": 1, "children": 1, "data_points": 1}])
+        counts = pd.DataFrame([{"month": "2025-01", "count": 1}])
+        monthly = pd.DataFrame([{"indicator_id": "score", "month": "2025-01", "value": 2, "count": 1}])
+        query = MagicMock()
+        query.ilike.return_value = query
+        query.eq.return_value = query
+        query.not_.is_.return_value = query
+        query.order.return_value = query
+        query.range.return_value = query
+        query.execute.return_value = Mock(data=[
+            {"school_id": "S1", "date_time": "2025-01", "driver_id": "d1", "label": "Driver"},
+        ])
+        client = Mock()
+        client.schema.return_value.table.return_value.select.return_value = query
+        load_data.clear()
+        try:
+            with patch("dashboard_data.load_config", return_value=(indicators, links)), \
+                 patch("dashboard_data.load_dashboard_analytics", return_value=(reach, counts, monthly)), \
+                 patch("streamlit.page_link"), \
+                 patch("db.get_client", return_value=client):
+                app = AppTest.from_file(
+                    str(Path(__file__).resolve().parents[1] / "src" / "pages" / "00_homepage.py"),
+                    default_timeout=30,
+                ).run()
+                self.assertFalse(app.exception)
+                self.assertIn("Data for other pages prepared.", [caption.value for caption in app.caption])
+                for country in ("syria", "sudan"):
+                    if country == "sudan":
+                        app.sidebar.selectbox[0].select(country).run()
+                        self.assertFalse(app.exception)
+                    completed_queries = query.execute.call_count
+                    load_all_drivers_data(country)
+                    load_cio_data(country)
+                    load_outcome_groups(country, "score")
+                    report_drivers()
+                    self.assertEqual(school_options(country), ["S1"])
+                    self.assertEqual(report_months(country, "S1"), ["2025-01"])
+                    self.assertEqual(query.execute.call_count, completed_queries)
+                self.assertIn(("country", "sudan"), [call.args for call in query.ilike.call_args_list])
+        finally:
+            load_data.clear()
+
+    def test_homepage_cache_warming_failure_does_not_stop_other_loads(self):
+        from streamlit.testing.v1 import AppTest
+
+        indicators = pd.DataFrame([
+            {"id": "score", "level": "child", "label": "Score", "description": "", "active": True},
+        ])
+        links = pd.DataFrame([{"indicator_id": "score", "role": "outcome"}])
+        reach = pd.DataFrame([{"schools": 1, "teachers": 1, "children": 1, "data_points": 1}])
+        counts = pd.DataFrame([{"month": "2025-01", "count": 1}])
+        monthly = pd.DataFrame([{"indicator_id": "score", "month": "2025-01", "value": 2, "count": 1}])
+        with patch("dashboard_data.load_config", return_value=(indicators, links)), \
+             patch("dashboard_data.load_dashboard_analytics", return_value=(reach, counts, monthly)), \
+             patch("streamlit.page_link"), \
+             patch("dashboard_data.load_all_drivers_data", side_effect=RuntimeError("query failed")), \
+             patch("dashboard_data.load_cio_data") as cio, \
+             patch("dashboard_data.load_outcome_groups"), \
+             patch("school_report.report_drivers"), \
+             patch("school_report.school_options", return_value=["S1"]), \
+             patch("school_report.report_months") as months, \
+             self.assertLogs(level="ERROR") as errors:
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "src" / "pages" / "00_homepage.py"),
+                default_timeout=30,
+            ).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.title[0].value, "Measuring What Matters")
+        self.assertIn("Some data could not be prepared in advance", app.warning[0].value)
+        self.assertTrue(any("query failed" in message for message in errors.output))
+        cio.assert_called_once_with("syria")
+        months.assert_called_once_with("syria", "S1")
+
     def test_homepage_and_lazy_outcome_tabs(self):
         from streamlit.testing.v1 import AppTest
 

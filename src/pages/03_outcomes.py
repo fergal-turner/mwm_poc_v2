@@ -11,6 +11,40 @@ from dashboard_data import (
 from dashboard_elements import apply_ui_theme, select_ui_theme
 
 
+@st.fragment
+def render_disaggregations(country, outcome, last, colors):
+    st.subheader("Disaggregated Results")
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        show_all_months = st.toggle("Show all months")
+    with col2:
+        show_distribution = st.toggle("Show distributions")
+    if show_distribution:
+        frame = load_outcome_data(country, outcome.level, outcome.indicator_id)
+    else:
+        groups = load_outcome_groups(country, outcome.indicator_id)
+    month = None if show_all_months else last["month"].strftime("%Y-%m")
+    period = "all available months" if show_all_months else last["month"].strftime("%b %Y")
+    st.caption(f"Showing {period}. Values are observation-weighted; missing values are excluded.")
+    for offset in range(0, len(DISAGGREGATIONS), 2):
+        for column, (dimension, label) in zip(st.columns(2), DISAGGREGATIONS[offset:offset + 2]):
+            with column:
+                st.markdown(f"**{label}**")
+                if show_distribution:
+                    data = disaggregation_observations(frame, outcome.indicator_id, dimension, month)
+                else:
+                    data = analytics_disaggregation(groups, dimension, month)
+                if data.empty:
+                    st.caption("No data available")
+                else:
+                    with st.container(border=True, key=f"mwm_card_{outcome.indicator_id}_{dimension}"):
+                        if show_distribution:
+                            chart = disaggregation_violins(data, colors)
+                        else:
+                            chart = disaggregation_lollipops(data, colors)
+                        st.plotly_chart(chart, width="stretch", theme=None, config={"displayModeBar": False})
+
+
 st.set_page_config(layout="wide")
 page_start = time.perf_counter()
 ui_theme = select_ui_theme()
@@ -58,38 +92,7 @@ for tab, outcome in zip(tabs, outcomes.itertuples()):
         with st.container(border=True, key=f"mwm_card_{outcome.indicator_id}"):
             st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
 
-        st.subheader("Disaggregated Results")
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            show_all_months = st.toggle("Show all months")
-        with col2:
-            show_distribution = st.toggle("Show distributions")
-        if show_distribution:
-            frame = load_outcome_data(country, outcome.level, outcome.indicator_id)
-        else:
-            groups = load_outcome_groups(country, outcome.indicator_id)
-        month = None if show_all_months else last["month"].strftime("%Y-%m")
-        period = "all available months" if show_all_months else last["month"].strftime("%b %Y")
-        st.caption(f"Showing {period}. Values are observation-weighted; missing values are excluded.")
-        for offset in range(0, len(DISAGGREGATIONS), 2):
-            for column, (dimension, label) in zip(st.columns(2), DISAGGREGATIONS[offset:offset + 2]):
-                with column:
-                    st.markdown(f"**{label}**")
-                    if show_distribution:
-                        data = disaggregation_observations(frame, outcome.indicator_id, dimension, month)
-                    else:
-                        data = analytics_disaggregation(groups, dimension, month)
-                    if data.empty:
-                        st.caption("No data available")
-
-                    else:
-                        with st.container(border=True, key=f"mwm_card_{outcome.indicator_id}_{dimension}"):
-                            if show_distribution:
-                                chart = disaggregation_violins(data, colors)
-                            else:
-                                chart = disaggregation_lollipops(data, colors)
-                            st.plotly_chart(chart, width="stretch", theme=None, config={"displayModeBar": False})
-
+        render_disaggregations(country, outcome, last, colors)
 
         st.subheader("Sub-indicators")
 

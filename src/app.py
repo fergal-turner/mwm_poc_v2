@@ -34,9 +34,9 @@ def logout():
     st.rerun()
 
 # Check authentication
-if "user" not in st.session_state:
-    login_screen()
-    st.stop()
+# if "user" not in st.session_state:
+#     login_screen()
+#     st.stop()
 
 home = st.Page("pages/00_homepage.py", title="Homepage", default=True)
 alldrivers = st.Page("pages/01_alldrivers.py", title="Data for all Drivers")

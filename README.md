@@ -43,12 +43,20 @@ with `role = 'sub_indicator'` to their parent outcome ID. Raw input columns are
 not treated as sub-indicators. Expand **Performance timings** on either page for
 server-side query, calculation and chart-submission timings.
 
+After rendering the homepage, a parallel fragment warms the selected country's
+driver and CIO queries, the default outcome's group means, and the school
+report's driver, school and default-school month options. Pages still load data
+normally if warming has not completed or the 15-minute cache has expired.
+Other countries, distributions and individual report calculations remain
+on-demand. Prefetching adds database traffic and requires Streamlit 1.65 or later.
+
 Disaggregations default to the latest month with an outcome value;
 **Show all months** pools all available monthly observations, weighted by
 record count. Trends and headline metrics continue to cover the full history.
 The page reads precomputed monthly and group means from `analytics`. Only when
 **Show distributions** is enabled does it fetch the selected outcome's non-null
-observations and dimensions from the native combined table.
+observations and dimensions from the native combined table. Changing the
+disaggregation controls reruns only that section of the page.
 
 ### School reports
 
@@ -59,7 +67,8 @@ showing the selected month's mean, change from the most recent earlier
 month with data (with its date), and configured reference. Edit each generated
 summary and optionally add a coach's note before preparing the self-contained
 mobile HTML and A4 PDF downloads. Changing selections or notes invalidates
-outdated downloads.
+outdated downloads. Editing notes or preparing downloads reruns only the report
+preview; changing a selector still reruns the page.
 
 All rows use the actual native combined records in Supabase, filtered to the
 chosen school and country. Small groups are included, both in the selected
@@ -183,7 +192,7 @@ INPUT
 - **`build_dataset()`** - Main entry point for importing data
   - Accepts Kobo API credentials OR file path
   - Extracts metadata (form ID, submission dates, country, survey level)
-  - Removes PII (child names) for privacy
+  - Removes recognised person and school name columns before processing
   - Generates deterministic UUIDs for each row (for deduplication)
   - Logs import to `data/import_log.csv`
   - Returns: `DataSet` object ready for aggregation
@@ -199,7 +208,7 @@ INPUT
 
 - **Helper Functions**:
   - `add_uuid()` - Generate row UUIDs using high-entropy column combinations
-  - `drop_child_name_cols()` - Remove child name columns (PII protection)
+  - `drop_child_name_cols()` - Remove recognised person and school name columns
   - `add_to_log()` - Parse and validate metadata, prompt for missing values
   - `update_log()` - Record final metadata to import log
   - `import_data()` - Read CSV/Excel files with delimiter detection
@@ -276,6 +285,15 @@ dataset = build_dataset(
 
 **Purpose**: Persist deduplicated observations and build monthly, dashboard-ready tables in Supabase.
 
+- Before summary upsert, every observation must have a nonblank school ID;
+  child and teacher observations also require their respective ID. Recognised
+  aliases are listed in `src/aggregate.py` and `config/dimensions_config.csv`.
+  For child-level forms only, `uid` is used as `child_id` if no other child ID
+  column is present. If an ID column exists but contains blanks, the import
+  fails instead of substituting names or another column.
+- Name-field removal is based on recognised column names; it cannot detect
+  names entered as ID values or all possible name-field variations. Parent
+  surveys and parent-level tables are not currently supported.
 - `summary_child_level`, `summary_teacher_level` and `summary_school_level` contain
   observations upserted by `_uuid`.
 - `combined_child_level` has one row per country, school, child and month;

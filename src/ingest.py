@@ -1,5 +1,6 @@
 
 import os
+import re
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -476,31 +477,23 @@ class DataSet:
 
 
 def drop_child_name_cols(dataset):
-    """Remove child name columns to protect privacy during data processing.
-    
-    Searches for and removes columns containing 'child_name' or 'name' (case-insensitive)
-    to ensure personally identifiable information is not retained in processed datasets.
-    
-    Parameters
-    ----------
-    dataset : DataSet
-        Dataset to clean
-        
-    Returns
-    -------
-    DataSet
-        Dataset with name columns removed
-    """
+    """Remove person and school name fields before processing survey responses."""
     df = dataset.df.copy()
 
-    # find columns with 'child' or 'name' in them
-    cols_to_drop = [
-        c for c in df.columns.str.lower().str.replace(" ", "_") if c == "child_name" or c == "name"
-    ]
+    cols_to_drop = []
+    for column in df.columns:
+        normalized = re.sub(r"[^a-z0-9]+", "_", str(column).lower()).strip("_")
+        compact = normalized.replace("_", "")
+        subjects = ("child", "learner", "student", "teacher", "facilitator",
+                    "parent", "caregiver", "school", "centre", "center", "respondent")
+        if (compact in ("name", "names", "firstname", "lastname", "fullname",
+                        "givenname", "familyname", "surname")
+                or ("name" in compact and any(subject in compact for subject in subjects))):
+            cols_to_drop.append(column)
 
     if cols_to_drop:
         df = df.drop(columns=cols_to_drop)
-        print(f"Dropped columns: {cols_to_drop} to protect child privacy")
+        print(f"Dropped name columns: {cols_to_drop}")
 
     dataset.df = df
     return dataset
