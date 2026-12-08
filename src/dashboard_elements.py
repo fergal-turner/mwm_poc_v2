@@ -33,6 +33,9 @@ def style_comparison_table(values, name):
 def title_font(text, size=24):
     st.markdown(f'<p class="oswald" style="font-size:{size}px;">{text}</p>', unsafe_allow_html=True)
 
+def flex_font(text, size=24, weight=400):
+    st.markdown(f'<p style="font-size:{size}px;font-weight:{weight};">{text}</p>', unsafe_allow_html=True)
+
 
 def sidebar_title(text, size=24):
     st.sidebar.markdown(f'<p class="oswald" style="font-size:{size}px;">{text}</p>', unsafe_allow_html=True)

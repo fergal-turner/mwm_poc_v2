@@ -93,8 +93,8 @@ col1, col2 = st.columns([3, 1])
 with col1:
     title_font(driver_label, size=64)
     st.text(f"Time taken to load data: {time_1 - time_0}")
-with col2:
-    render_logo(ui_theme)
+# with col2:
+#     render_logo(ui_theme)
 
 if driver_description:
     st.markdown(f"*{driver_description}*")

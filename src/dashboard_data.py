@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from db import load_data
-from build_analytics_tables import build_reach_tables, outcome_series
+from build_analytics_tables import build_reach_tables, outcome_series, reporting_month
 
 
 LEVELS = ("child", "teacher", "school")
@@ -60,6 +60,30 @@ def load_dashboard_analytics(country):
     counts = load_data("observation_counts", country, order="month")
     outcomes = load_data("outcome_monthly", country, order="month")
     return reach, counts, outcomes
+
+
+def recent_observation_counts(country, now):
+    """Count summary records by level for the current and previous UTC months."""
+    current = pd.Timestamp(now).to_period("M")
+    previous = current - 1
+    start = (previous.start_time - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    end = ((current + 1).start_time + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    date_filter = (
+        f"year_month.in.({previous},{current}),"
+        f"and(date_time.gte.{start},date_time.lt.{end})"
+    )
+    result = {}
+    for level in LEVELS:
+        rows = load_data(
+            f"summary_{level}_level", country, columns="date_time,year_month",
+            order="_uuid", or_filter=date_filter,
+        )
+        months = reporting_month(rows)
+        result[level] = {
+            "current": int(months.eq(str(current)).sum()),
+            "previous": int(months.eq(str(previous)).sum()),
+        }
+    return result
 
 
 def analytics_reach(reach, counts, now):

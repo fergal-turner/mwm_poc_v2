@@ -12,7 +12,7 @@ from dashboard_data import (
     analytics_disaggregation, analytics_reach, analytics_series, average_first,
     configured_sub_indicators, disaggregation, disaggregation_observations,
     get_driver_data, load_driver_info, load_outcome_data,
-    outcome_config, outcome_series, reach_metrics, wide_table,
+    outcome_config, outcome_series, reach_metrics, recent_observation_counts, wide_table,
 )
 from dashboard_charts import disaggregation_lollipops, disaggregation_violins, plot_cio_quadrants, plotly_dotplot
 from db import load_data
@@ -24,6 +24,35 @@ from src.build_analytics_tables import (
 
 
 class DashboardDataTests(unittest.TestCase):
+    def test_recent_observations_count_records_by_level_and_reporting_month(self):
+        frames = {
+            "summary_child_level": pd.DataFrame([
+                {"year_month": "2025-12", "date_time": "2025-11-03"},
+                {"year_month": None, "date_time": "2025-11-30T23:30:00-02:00"},
+                {"year_month": "2025-11", "date_time": "2025-12-01"},
+                {"year_month": "2025-10", "date_time": "2025-11-03"},
+            ]),
+            "summary_teacher_level": pd.DataFrame([
+                {"year_month": "", "date_time": "2025-11-15"},
+                {"year_month": None, "date_time": "2025-12-15"},
+            ]),
+            "summary_school_level": pd.DataFrame(),
+        }
+        with patch("dashboard_data.load_data", side_effect=lambda table, *args, **kwargs: frames[table]) as load:
+            result = recent_observation_counts("syria", pd.Timestamp("2025-12-15"))
+        self.assertEqual(result, {
+            "child": {"current": 2, "previous": 1},
+            "teacher": {"current": 1, "previous": 1},
+            "school": {"current": 0, "previous": 0},
+        })
+        self.assertEqual(load.call_count, 3)
+        for call in load.call_args_list:
+            self.assertEqual(call.args[1], "syria")
+            self.assertEqual(call.kwargs["columns"], "date_time,year_month")
+            self.assertIn("year_month.in.(2025-11,2025-12)", call.kwargs["or_filter"])
+            self.assertIn("date_time.gte.2025-10-31", call.kwargs["or_filter"])
+            self.assertIn("date_time.lt.2026-01-02", call.kwargs["or_filter"])
+
     def test_dashboard_imports_with_only_src_on_path(self):
         src_path = Path(__file__).resolve().parents[1] / "src"
         script = f"import sys; sys.path.insert(0, {str(src_path)!r}); import dashboard_data"
@@ -391,6 +420,61 @@ class DashboardChartsTests(unittest.TestCase):
 
 
 class DashboardNavigationTests(unittest.TestCase):
+    def test_homepage_recent_records_and_outcome_status_cards(self):
+        from streamlit.testing.v1 import AppTest
+
+        indicators = pd.DataFrame([
+            {"id": name, "level": "child", "label": name.title(), "description": "", "active": True}
+            for name in ("up", "flat", "down", "single", "missing")
+        ])
+        links = pd.DataFrame([{"indicator_id": name, "role": "outcome"} for name in indicators["id"]])
+        monthly = pd.DataFrame([
+            {"indicator_id": name, "month": month, "value": value, "count": 1}
+            for name, old, new in (("up", 1, 2), ("flat", 2, 2), ("down", 3, 2))
+            for month, value in (("2025-01", old), ("2025-02", new))
+        ])
+        monthly = pd.concat([monthly, pd.DataFrame([
+            {"indicator_id": "single", "month": "2025-02", "value": 2, "count": 1},
+        ])], ignore_index=True)
+        reach = pd.DataFrame([{"schools": 1, "teachers": 2, "children": 3, "data_points": 4}])
+        counts = pd.DataFrame([{"month": "2025-02", "count": 4}])
+        recent = {
+            "child": {"current": 3, "previous": 1},
+            "teacher": {"current": 0, "previous": 2},
+            "school": {"current": 1, "previous": 1},
+        }
+        driver_values = pd.DataFrame([
+            {"school_id": "S1", "driver": "d1", "variable_level": role, "value": value}
+            for role, value in (("implementation_quality", 3), ("implementation_quantity", 4))
+        ])
+        driver_links = pd.DataFrame([
+            {"driver_id": "d1", "role": role, "indicator_id": role, "benchmark": 2}
+            for role in ("implementation_quality", "implementation_quantity")
+        ])
+        drivers = pd.DataFrame([{"driver_id": "d1", "label": "Driver", "description": ""}])
+        with patch("dashboard_data.load_config", return_value=(indicators, links)), \
+             patch("dashboard_data.load_dashboard_analytics", return_value=(reach, counts, monthly)), \
+             patch("dashboard_data.recent_observation_counts", return_value=recent), \
+             patch("dashboard_data.load_all_drivers_data", return_value=(driver_values, driver_links, drivers)), \
+             patch("dashboard_data.load_cio_data"), patch("dashboard_data.load_outcome_groups"), \
+             patch("school_report.report_drivers"), patch("school_report.school_options", return_value=[]), \
+             patch("streamlit.page_link"):
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "src" / "pages" / "00_homepage.py"),
+                default_timeout=30,
+            ).run()
+        self.assertFalse(app.exception)
+        metrics = {metric.label: metric.value for metric in app.metric}
+        self.assertEqual((metrics["Child records"], metrics["Teacher records"], metrics["School records"]),
+                         ("3", "0", "1"))
+        captions = [item.value for item in app.caption]
+        self.assertTrue(any("Improved: +1.00 vs Jan 2025" in text for text in captions))
+        self.assertTrue(any("Unchanged: +0.00 vs Jan 2025" in text for text in captions))
+        self.assertTrue(any("Worsened: -1.00 vs Jan 2025" in text for text in captions))
+        self.assertTrue(any("no earlier comparison" in text for text in captions))
+        self.assertIn("On Track", [item.value for item in app.markdown])
+        self.assertIn("No data", [item.value for item in app.markdown])
+
     def test_outcome_controls_preserve_lazy_detail_and_tab_selection(self):
         from streamlit.testing.v1 import AppTest
 
@@ -465,7 +549,8 @@ class DashboardNavigationTests(unittest.TestCase):
         query.order.return_value = query
         query.range.return_value = query
         query.execute.return_value = Mock(data=[
-            {"school_id": "S1", "date_time": "2025-01", "driver_id": "d1", "label": "Driver"},
+            {"school_id": "S1", "date_time": "2025-01", "driver_id": "d1",
+             "driver": "d1", "label": "Driver"},
         ])
         client = Mock()
         client.schema.return_value.table.return_value.select.return_value = query
@@ -473,6 +558,14 @@ class DashboardNavigationTests(unittest.TestCase):
         try:
             with patch("dashboard_data.load_config", return_value=(indicators, links)), \
                  patch("dashboard_data.load_dashboard_analytics", return_value=(reach, counts, monthly)), \
+                 patch("dashboard_data.recent_observation_counts", return_value={
+                     level: {"current": 0, "previous": 0} for level in ("child", "teacher", "school")
+                 }), \
+                 patch("dashboard_data.prepare_driver_plot_data", return_value=(None, None, None)), \
+                 patch("dashboard_data.get_driver_data", return_value=(
+                     pd.DataFrame([{"implementation_quality": 3, "implementation_quantity": 3}]),
+                     2, 2, "", "", "Driver", "",
+                 )), \
                  patch("streamlit.page_link"), \
                  patch("db.get_client", return_value=client):
                 app = AppTest.from_file(
@@ -509,9 +602,12 @@ class DashboardNavigationTests(unittest.TestCase):
         monthly = pd.DataFrame([{"indicator_id": "score", "month": "2025-01", "value": 2, "count": 1}])
         with patch("dashboard_data.load_config", return_value=(indicators, links)), \
              patch("dashboard_data.load_dashboard_analytics", return_value=(reach, counts, monthly)), \
+             patch("dashboard_data.recent_observation_counts", return_value={
+                 level: {"current": 0, "previous": 0} for level in ("child", "teacher", "school")
+             }), \
              patch("streamlit.page_link"), \
-             patch("dashboard_data.load_all_drivers_data", side_effect=RuntimeError("query failed")), \
-             patch("dashboard_data.load_cio_data") as cio, \
+             patch("dashboard_data.load_all_drivers_data", return_value=(pd.DataFrame(), None, None)) as drivers, \
+             patch("dashboard_data.load_cio_data", side_effect=RuntimeError("query failed")), \
              patch("dashboard_data.load_outcome_groups"), \
              patch("school_report.report_drivers"), \
              patch("school_report.school_options", return_value=["S1"]), \
@@ -525,7 +621,7 @@ class DashboardNavigationTests(unittest.TestCase):
         self.assertEqual(app.title[0].value, "Measuring What Matters")
         self.assertIn("Some data could not be prepared in advance", app.warning[0].value)
         self.assertTrue(any("query failed" in message for message in errors.output))
-        cio.assert_called_once_with("syria")
+        self.assertGreaterEqual(drivers.call_count, 1)
         months.assert_called_once_with("syria", "S1")
 
     def test_homepage_and_lazy_outcome_tabs(self):
@@ -562,6 +658,13 @@ class DashboardNavigationTests(unittest.TestCase):
         with patch("dashboard_data.load_config", return_value=(indicators, links)), \
              patch("dashboard_data.load_dashboard_analytics", return_value=(
                  analytics["reach"], analytics["observation_counts"], analytics["outcome_monthly"])), \
+             patch("dashboard_data.recent_observation_counts", return_value={
+                 level: {"current": 0, "previous": 0} for level in ("child", "teacher", "school")
+             }), \
+             patch("dashboard_data.load_all_drivers_data", return_value=(pd.DataFrame(), None, None)), \
+             patch("dashboard_data.load_cio_data"), \
+             patch("school_report.report_drivers", return_value=[]), \
+             patch("school_report.school_options", return_value=[]), \
              patch("dashboard_data.load_outcome_groups", side_effect=lambda country, indicator:
                    analytics["outcome_groups"].loc[analytics["outcome_groups"]["indicator_id"] == indicator]), \
              patch("dashboard_data.load_outcome_data", return_value=frame) as detail_loader, \

@@ -48,7 +48,7 @@ def get_client():
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def load_data(table, country=None, columns="*", page_size=1000, order=None, not_null=(), equals=()):
+def load_data(table, country=None, columns="*", page_size=1000, order=None, not_null=(), equals=(), or_filter=None):
     """Fetch a table (optionally filtered by country) selecting only `columns`."""
     if table in ANALYTICS_TABLES:
         schema = "analytics"
@@ -69,6 +69,8 @@ def load_data(table, country=None, columns="*", page_size=1000, order=None, not_
             query = query.eq(column, value)
         for column in not_null:
             query = query.not_.is_(column, "null")
+        if or_filter:
+            query = query.or_(or_filter)
         order_columns = list(dict.fromkeys(([order] if order else []) + list(ANALYTICS_ORDER.get(table, ()))))
         for column in order_columns:
             query = query.order(column)

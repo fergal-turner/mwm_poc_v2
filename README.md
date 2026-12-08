@@ -20,6 +20,8 @@ The CIO table colours numeric text relative to the average row: red below,
 neutral at, and green above, with intensity scaled within each column.
 Select boxes, multi-selects and text areas use the selected appearance's
 control, text, border and focus colours, including their dropdown menus.
+Action buttons use panel colours and Oswald text, with themed hover and focus
+states; primary actions retain a distinct border.
 
 Dashboard queries and data preparation live in `src/dashboard_data.py`;
 figure functions live in `src/dashboard_charts.py`; reusable Streamlit
@@ -29,12 +31,19 @@ Supabase client and cached loader remain in `src/db.py`.
 ### Homepage and outcomes
 
 The homepage counts observed schools and school-scoped teacher/child IDs across
-summary observations. An indicator observation is one non-empty native-level
-indicator value; the recent count uses the previous UTC calendar month. The
-latest reporting month is shown separately. Outcome snapshots and charts use
-monthly means from each indicator's native combined table. Changes compare
-first and latest overall means, not matched individuals; missing months remain
-gaps. Disaggregation cards default to the outcome's latest available month.
+summary observations. Reach's indicator observations are non-empty native-level
+indicator values. Recent data counts summary records by child, teacher and
+school level for the current UTC calendar month and compares them with the
+previous month; a record can contain multiple indicator values. The recent
+queries are filtered to those months and run in a parallel fragment.
+Homepage sections and their KPI cards stretch to match their neighbours in each
+row, while growing with their content.
+Outcome snapshots and charts use monthly means from each indicator's native
+combined table. Homepage status colours compare the first and latest means,
+assuming higher is better; orange means no change at displayed precision.
+Missing comparisons have no status colour. Changes compare overall means,
+not matched individuals; missing months remain gaps. Disaggregation cards
+default to the outcome's latest available month.
 
 Outcome tabs come from `driver_indicators` rows with `role = 'outcome'` and
 active indicator metadata. To show sub-indicators in future, add a

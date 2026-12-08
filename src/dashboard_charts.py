@@ -1,5 +1,7 @@
 """Editable Plotly figures shared by dashboard pages."""
 
+import streamlit as st
+
 import plotly.graph_objects as go
 
 from theme import Colors
@@ -25,6 +27,32 @@ def outcome_trend(series, colors):
     ))
     return _layout(fig, colors, 280)
 
+def score_card(title, score):
+    colors = {
+        "high": Colors.dark_green,
+        "medium": Colors.orange,
+        "low": Colors.dark_red
+    }
+
+    level = (
+        "high" if score == "On Track"
+        else "medium" if score == "Partially On Track"
+        else "low"
+    )
+
+    st.markdown(
+        f"""
+        <div style="
+            padding:1rem;
+            border-radius:0.5rem;
+            border-left: 6px solid {colors[level]};
+        ">
+            <h4>{title}</h4>
+            <h2>{score}</h2>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
 
 def disaggregation_bars(groups, colors):
     fig = go.Figure(go.Bar(

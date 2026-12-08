@@ -60,6 +60,21 @@
     padding: 20px;
 }
 
+[data-testid="stVerticalBlockBorderWrapper"]:has([class*="st-key-mwm_card_status_positive_"]),
+[data-testid="stVerticalBlock"][class*="st-key-mwm_card_status_positive_"] {
+    border-left: 6px solid var(--mwm-positive);
+}
+
+[data-testid="stVerticalBlockBorderWrapper"]:has([class*="st-key-mwm_card_status_neutral_"]),
+[data-testid="stVerticalBlock"][class*="st-key-mwm_card_status_neutral_"] {
+    border-left: 6px solid #fc4c02;
+}
+
+[data-testid="stVerticalBlockBorderWrapper"]:has([class*="st-key-mwm_card_status_negative_"]),
+[data-testid="stVerticalBlock"][class*="st-key-mwm_card_status_negative_"] {
+    border-left: 6px solid var(--mwm-negative);
+}
+
 [data-testid="stAppViewContainer"] h1,
 [data-testid="stAppViewContainer"] h2,
 [data-testid="stAppViewContainer"] h3,
@@ -84,9 +99,58 @@
     color: var(--mwm-negative);
 }
 
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
+    [data-testid="stLinkButton"], [data-testid="stPageLink"])
+    :is(button[data-testid^="stBaseButton-"], a) {
+    background: var(--mwm-panel);
+    color: var(--mwm-text);
+    border: 1px solid var(--mwm-border);
+    border-radius: 18px;
+    box-shadow: var(--mwm-shadow);
+    font-family: 'Oswald', sans-serif;
+    font-weight: 400;
+    font-size: 20px;
+}
+
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
+    [data-testid="stLinkButton"], [data-testid="stPageLink"])
+    :is(button[data-testid^="stBaseButton-"], a) p {
+    color: inherit;
+    font-family: 'Oswald', sans-serif;
+    font-weight: inherit;
+    font-size: 20px;
+}
+
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
+    [data-testid="stLinkButton"], [data-testid="stPageLink"])
+    :is(button[data-testid="stBaseButton-primary"], a[data-testid="stBaseLinkButton-primary"]) {
+    background: var(--mwm-control);
+    border-color: var(--mwm-focus);
+}
+
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
+    [data-testid="stLinkButton"], [data-testid="stPageLink"])
+    :is(button[data-testid^="stBaseButton-"], a):not(:disabled):hover {
+    background: var(--mwm-control-accent);
+    color: var(--mwm-text);
+    border-color: var(--mwm-focus);
+}
+
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
+    [data-testid="stLinkButton"], [data-testid="stPageLink"])
+    :is(button[data-testid^="stBaseButton-"], a):focus-visible {
+    outline: 2px solid var(--mwm-focus);
+    outline-offset: 2px;
+}
+
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"])
+    button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
 [data-testid="stSidebar"] [data-baseweb="select"] > div,
-[data-testid="stSidebar"] [data-testid="stSelectbox"] [role="group"],
-[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
+[data-testid="stSidebar"] [data-testid="stSelectbox"] [role="group"] {
     background: var(--mwm-control);
     color: var(--mwm-text);
     border: 1px solid var(--mwm-border);
@@ -120,7 +184,7 @@
 [data-testid="stMultiSelect"] input,
 [data-testid="stMultiSelect"] button,
 [data-testid="stTextArea"] textarea {
-    background: transparent;
+    background: var(--mwm-control);
     color: var(--mwm-text);
 }
 
