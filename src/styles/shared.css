@@ -92,12 +92,15 @@
 [data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Up"]),
 [data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Up"]) p {
     color: var(--mwm-positive);
+    background-color: var(--mwm-panel);
 }
 
 [data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Down"]),
 [data-testid="stMetricDelta"]:has([data-testid="stMetricDeltaIcon-Down"]) p {
     color: var(--mwm-negative);
+    background-color: var(--mwm-panel);
 }
+
 
 :is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stFormSubmitButton"],
     [data-testid="stLinkButton"], [data-testid="stPageLink"])
@@ -169,6 +172,13 @@
 [data-testid="stSidebar"] :focus-visible {
     outline: 2px solid var(--mwm-focus);
     outline-offset: 2px;
+}
+
+[data-testid="stExpander"] summary {
+    background: var(--mwm-panel);
+    color: var(--mwm-text);
+    border: 1px solid var(--mwm-border);
+    border-radius: 8px;
 }
 
 [data-testid="stSelectbox"] [role="group"]:has(> input[role="combobox"]),

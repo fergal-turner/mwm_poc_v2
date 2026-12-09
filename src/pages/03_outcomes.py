@@ -2,7 +2,7 @@ import time
 
 import streamlit as st
 
-from dashboard_charts import disaggregation_boxplot, disaggregation_lollipops, disaggregation_violins, outcome_trend
+from dashboard_charts import disaggregation_lollipops, disaggregation_violins, outcome_trend
 from dashboard_data import (
     DISAGGREGATIONS, analytics_disaggregation, analytics_series, configured_sub_indicators,
     disaggregation_observations, load_config, load_dashboard_analytics, load_outcome_data,

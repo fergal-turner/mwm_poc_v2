@@ -94,7 +94,18 @@ def disaggregation_lollipops(groups, colors):
             marker=dict(color=Colors.blue, size=18),
             text=[f"{v:.2f}" for v in groups["value"]],
             textposition="middle right",
-            hovertemplate="%{y}<br>Mean: %{x:.2f}<extra></extra>",
+            hovertemplate="<br><b>Mean:</b> %{x:.2f}<extra></extra>",
+        )
+    )
+
+    fig.update_layout(
+        hoverlabel=dict(
+            bgcolor="rgba(28,32,36,0.001)",
+            bordercolor="rgba(255,255,255,0.05)",
+            font=dict(
+                size=12,
+                color="#111827"
+            )
         )
     )
 
@@ -109,52 +120,6 @@ def disaggregation_lollipops(groups, colors):
 
     return fig
 
-def disaggregation_boxplot(observations, colors):
-    fig = go.Figure()
-
-    for group, subset in observations.groupby("group", sort=True):
-        mean = subset["value"].mean()
-        median = subset["value"].median()
-        n = len(subset)
-        label = (
-            f"{group.replace('_', ' ').title()} "
-            f"(n={n})"
-        )
-        fig.add_trace(
-            go.Box(
-                x=subset["value"],
-                y=[label] * len(subset),
-                orientation="h",
-                line_color=Colors.blue,
-                fillcolor=Colors.blue,
-                opacity=0.6,
-                boxpoints=False,
-                customdata=[[mean, n]] * len(subset),
-                # hoverinfo="skip"
-            )
-        )
-
-        # fig.add_trace(
-        #     go.Scatter(
-        #         x=[mean],
-        #         y=[label],
-        #         mode="markers",
-        #         marker=dict(size=10, opacity=0.5, color=Colors.grey_100),
-        #         hovertemplate=(
-        #             f"<b>{group}</b><br>"
-        #             f"Mean: {mean:.2f}<br>"
-        #             f"Median: {median:.2f}<br>"
-        #             f"N: {n}"
-        #             "<extra></extra>"
-        #         ),
-        #     )
-        # )
-
-    _layout(fig, colors, max(180, 80 + 35 * observations["group"].nunique()))
-    fig.update_xaxes(showgrid=True, gridcolor=colors["chart_grid"], zeroline=False)
-    fig.update_yaxes(showgrid=False, autorange="reversed", automargin=True)
-
-    return fig
 
 def disaggregation_violins(observations, colors):
     fig = go.Figure()
@@ -192,13 +157,21 @@ def disaggregation_violins(observations, colors):
                 mode="markers",
                 marker=dict(size=10, opacity=0.5, color=Colors.grey_100),
                 hovertemplate=(
-                    f"<b>{group}</b><br>"
-                    f"Mean: {mean:.2f}<br>"
-                    f"Median: {median:.2f}<br>"
-                    f"N: {n}"
+                    f"<b>{group.replace('_', ' ').title()}</b><br>"
+                    f"{mean:.1f} mean | {median:.1f} median<br>"
                     "<extra></extra>"
                 ),
             )
+        )
+        fig.update_layout(
+                    hoverlabel=dict(
+                    bgcolor="rgba(255,0,0,0.01)",
+                    bordercolor="rgba(0,0,0,0)",
+                    font=dict(
+                        size=12,
+                        color="#374151"
+                    )
+                )
         )
 
     _layout(fig, colors, max(180, 80 + 35 * observations["group"].nunique()))

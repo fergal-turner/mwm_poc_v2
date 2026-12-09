@@ -20,6 +20,10 @@ sidebar_title("Select Country")
 
 COUNTRY = st.sidebar.selectbox("Country", options=COUNTRY_OPTIONS)
 
+
+
+
+
 t0 = time.perf_counter()
 
 indicator_table, driver_indicators, drivers = load_all_drivers_data(COUNTRY)
@@ -57,6 +61,8 @@ driver_list = indicator_table['driver'].unique()
 plot_df, bench, driver_meta = prepare_driver_plot_data(indicator_table, driver_indicators, drivers)
 
 
+
+
 #-----------Dotplots-----------------------------------
 
 col1, col2 = st.columns(2)
@@ -81,7 +87,7 @@ for driver in driver_list:
                 qual_label=quality_label, quant_label=quantity_label,
             )
             t3 = time.perf_counter()
-            _, chart_centre, _ = st.columns([0.5, 10, 1.5])
+            _, chart_centre, _ = st.columns([0.1, 2, 0.1])
             with chart_centre:
                 st.plotly_chart(fig, use_container_width=False)
             t4 = time.perf_counter()
